@@ -1423,13 +1423,32 @@ static void tcg_out_goto(TCGContext *s, const tcg_insn_unit *target)
     tcg_out_insn(s, branch, B, offset);
 }
 
+static void lemu_out_movi64_fixed(TCGContext *s, TCGReg rd, uint64_t val)
+{
+    uint32_t r = (uint32_t)rd & 0x1fU;
+    tcg_out32(s, 0xd2800000U | (0U << 21) | (((uint32_t)(val >> 0)  & 0xffffU) << 5) | r);
+    tcg_out32(s, 0xf2800000U | (1U << 21) | (((uint32_t)(val >> 16) & 0xffffU) << 5) | r);
+    tcg_out32(s, 0xf2800000U | (2U << 21) | (((uint32_t)(val >> 32) & 0xffffU) << 5) | r);
+    tcg_out32(s, 0xf2800000U | (3U << 21) | (((uint32_t)(val >> 48) & 0xffffU) << 5) | r);
+}
+
 static void tcg_out_call_int(TCGContext *s, const tcg_insn_unit *target)
 {
     ptrdiff_t offset = tcg_pcrel_diff(s, target) >> 2;
     if (offset == sextract64(offset, 0, 26)) {
+        if (unlikely(lemu_aot_is_recording())) {
+            lemu_aot_record_reloc(s->code_ptr, LEMU_RELOC_ARM64_CALL26,
+                                  LEMU_SYM_HELPER_OFF, 0, target, 0);
+        }
         tcg_out_insn(s, branch, BL, offset);
     } else {
-        tcg_out_movi(s, TCG_TYPE_I64, TCG_REG_TMP0, (intptr_t)target);
+        if (unlikely(lemu_aot_is_recording())) {
+            lemu_aot_record_reloc(s->code_ptr, LEMU_RELOC_ARM64_MOV64,
+                                  LEMU_SYM_HELPER_OFF, TCG_REG_TMP0, target, 0);
+            lemu_out_movi64_fixed(s, TCG_REG_TMP0, (uint64_t)(uintptr_t)target);
+        } else {
+            tcg_out_movi(s, TCG_TYPE_I64, TCG_REG_TMP0, (intptr_t)target);
+        }
         tcg_out_insn(s, bcond_reg, BLR, TCG_REG_TMP0);
     }
 }
@@ -2013,18 +2032,31 @@ static const tcg_insn_unit *tb_ret_addr;
 static void tcg_out_exit_tb(TCGContext *s, uintptr_t a0)
 {
     const tcg_insn_unit *target;
+    LemuRelocSymKind target_sym;
     ptrdiff_t offset;
 
     /* Reuse the zeroing that exists for goto_ptr.  */
     if (a0 == 0) {
         target = tcg_code_gen_epilogue;
+        target_sym = LEMU_SYM_EPILOGUE;
     } else {
-        tcg_out_movi(s, TCG_TYPE_I64, TCG_REG_X0, a0);
+        if (unlikely(lemu_aot_is_recording())) {
+            lemu_aot_record_reloc(s->code_ptr, LEMU_RELOC_ARM64_MOV64,
+                                  LEMU_SYM_TB_PTR, TCG_REG_X0, NULL, a0 & 3);
+            lemu_out_movi64_fixed(s, TCG_REG_X0, (uint64_t)a0);
+        } else {
+            tcg_out_movi(s, TCG_TYPE_I64, TCG_REG_X0, a0);
+        }
         target = tb_ret_addr;
+        target_sym = LEMU_SYM_TB_RET;
     }
 
     offset = tcg_pcrel_diff(s, target) >> 2;
     if (offset == sextract64(offset, 0, 26)) {
+        if (unlikely(lemu_aot_is_recording())) {
+            lemu_aot_record_reloc(s->code_ptr, LEMU_RELOC_ARM64_BRANCH26,
+                                  target_sym, 0, target, 0);
+        }
         tcg_out_insn(s, branch, B, offset);
     } else {
         /*
@@ -2032,7 +2064,13 @@ static void tcg_out_exit_tb(TCGContext *s, uintptr_t a0)
          * other registers generate BTI type Jump|Call (3).
          */
         QEMU_BUILD_BUG_ON(TCG_REG_TMP0 != TCG_REG_X16);
-        tcg_out_movi(s, TCG_TYPE_I64, TCG_REG_TMP0, (intptr_t)target);
+        if (unlikely(lemu_aot_is_recording())) {
+            lemu_aot_record_reloc(s->code_ptr, LEMU_RELOC_ARM64_MOV64,
+                                  target_sym, TCG_REG_TMP0, target, 0);
+            lemu_out_movi64_fixed(s, TCG_REG_TMP0, (uint64_t)(uintptr_t)target);
+        } else {
+            tcg_out_movi(s, TCG_TYPE_I64, TCG_REG_TMP0, (intptr_t)target);
+        }
         tcg_out_insn(s, bcond_reg, BR, TCG_REG_TMP0);
     }
 }
@@ -3694,6 +3732,7 @@ static void tcg_target_qemu_prologue(TCGContext *s)
 
     /* TB epilogue */
     tb_ret_addr = tcg_splitwx_to_rx(s->code_ptr);
+    lemu_aot_set_runtime_anchors(tcg_code_gen_epilogue, tb_ret_addr);
     tcg_out_bti(s, BTI_J);
 
     /* Remove TCG locals stack space.  */

@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# LEMU Production Container Entrypoint for Cross-Arch qemu-system
+# Automatically binds persistent .lemu-aot cache + MTTCG + lean MicroVM machine.
+
+set -euo pipefail
+
+GUEST_ARCH="${LEMU_GUEST_ARCH:-}"
+if [[ -z "$GUEST_ARCH" ]]; then
+  HOST_ARCH="$(uname -m)"
+  if [[ "$HOST_ARCH" == "aarch64" || "$HOST_ARCH" == "arm64" ]]; then
+    GUEST_ARCH="x86_64"
+  else
+    GUEST_ARCH="aarch64"
+  fi
+fi
+
+export LEMU_AOT_FILE="${LEMU_AOT_FILE:-${LEMU_AOT_DIR:-/var/cache/lemu}/${GUEST_ARCH}.lemu-aot}"
+export LEMU_AOT_MODE="${LEMU_AOT_MODE:-load}"
+export LEMU_AOT_STATS="${LEMU_AOT_STATS:-1}"
+
+CPUS="${LEMU_CPUS:-$(nproc)}"
+MEM="${LEMU_MEM:-1024M}"
+TB_SIZE="${LEMU_TB_SIZE:-512}"
+
+if [[ "$GUEST_ARCH" == "x86_64" ]]; then
+  exec qemu-system-x86_64 \
+    -M microvm,x-option-roms=off,pit=off,pic=off,rtc=on \
+    -cpu max \
+    -accel "tcg,thread=multi,tb-size=${TB_SIZE}" \
+    -smp "$CPUS" \
+    -m "$MEM" \
+    -nographic \
+    "$@"
+elif [[ "$GUEST_ARCH" == "aarch64" ]]; then
+  exec qemu-system-aarch64 \
+    -M virt,gic-version=3 \
+    -cpu max \
+    -accel "tcg,thread=multi,tb-size=${TB_SIZE}" \
+    -smp "$CPUS" \
+    -m "$MEM" \
+    -nographic \
+    "$@"
+else
+  echo "[lemu-run] Unsupported LEMU_GUEST_ARCH=${GUEST_ARCH}" >&2
+  exit 1
+fi

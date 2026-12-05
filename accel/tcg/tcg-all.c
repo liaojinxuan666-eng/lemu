@@ -28,6 +28,7 @@
 #include "exec/replay-core.h"
 #include "exec/icount.h"
 #include "tcg/startup.h"
+#include "exec/lemu-aot.h"
 #include "qapi/error.h"
 #include "qapi/qapi-builtin-type-infos.h"
 #include "qemu/error-report.h"
@@ -174,6 +175,7 @@ static int tcg_init_machine(AccelState *as, MachineState *ms)
      * initialize the prologue now.
      */
     tcg_prologue_init();
+    lemu_aot_init();
 #endif
 
 #ifdef CONFIG_USER_ONLY

@@ -1738,8 +1738,19 @@ static void tcg_out_branch(TCGContext *s, int call, const tcg_insn_unit *dest)
 
     if (disp == (int32_t)disp) {
         tcg_out_opc(s, call ? OPC_CALL_Jz : OPC_JMP_long, 0, 0, 0);
+        if (unlikely(lemu_aot_is_recording())) {
+            LemuRelocSymKind kind = LEMU_SYM_HELPER_OFF;
+            if (dest == tcg_code_gen_epilogue) {
+                kind = LEMU_SYM_EPILOGUE;
+            } else if (dest == tb_ret_addr) {
+                kind = LEMU_SYM_TB_RET;
+            }
+            lemu_aot_record_reloc(s->code_ptr, LEMU_RELOC_X86_REL32,
+                                  kind, 0, dest, 0);
+        }
         tcg_out32(s, disp);
     } else {
+        lemu_aot_mark_uncacheable();
         /* rip-relative addressing into the constant pool.
            This is 6 + 8 = 14 bytes, as compared to using an
            immediate load 10 + 6 = 16 bytes, plus we may
@@ -2359,7 +2370,15 @@ static void tcg_out_exit_tb(TCGContext *s, uintptr_t a0)
     if (a0 == 0) {
         tcg_out_jmp(s, tcg_code_gen_epilogue);
     } else {
-        tcg_out_movi(s, TCG_TYPE_PTR, TCG_REG_EAX, a0);
+        if (unlikely(lemu_aot_is_recording())) {
+            /* Emit canonical 10-byte REX.W MOV RAX, imm64 for AOT patching */
+            tcg_out_opc(s, OPC_MOVL_Iv + P_REXW + LOWREGMASK(TCG_REG_EAX), 0, TCG_REG_EAX, 0);
+            lemu_aot_record_reloc(s->code_ptr, LEMU_RELOC_X86_ABS64,
+                                  LEMU_SYM_TB_PTR, 0, NULL, a0 & 3);
+            tcg_out64(s, a0);
+        } else {
+            tcg_out_movi(s, TCG_TYPE_PTR, TCG_REG_EAX, a0);
+        }
         tcg_out_jmp(s, tb_ret_addr);
     }
 }
@@ -4562,6 +4581,7 @@ static void tcg_target_qemu_prologue(TCGContext *s)
 
     /* TB epilogue */
     tb_ret_addr = tcg_splitwx_to_rx(s->code_ptr);
+    lemu_aot_set_runtime_anchors(tcg_code_gen_epilogue, tb_ret_addr);
 
     tcg_out_addi(s, TCG_REG_CALL_STACK, stack_addend);
 

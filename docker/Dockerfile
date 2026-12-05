@@ -2,7 +2,7 @@
 # Supports building natively on both linux/amd64 and linux/arm64 via:
 #   docker buildx build --platform linux/amd64,linux/arm64 -f docker/Dockerfile -t lemu:latest .
 
-FROM debian:bookworm-slim AS builder
+FROM debian:trixie-slim AS builder
 
 ENV DEBIAN_FRONTEND=noninteractive
 
@@ -11,7 +11,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     python3 \
     python3-venv \
-    python3-tomli \
     meson \
     ninja-build \
     pkg-config \
@@ -43,9 +42,8 @@ RUN gcc -O2 -Wall -Wextra -Werror -DLEMU_AOT_STANDALONE_TEST -DTARGET_AARCH64 \
 RUN mkdir -p build && cd build && \
     ../configure \
       --prefix=/opt/lemu \
-      --target-list=x86_64-softmmu,aarch64-softmmu \
+      --target-list=x86_64-softmmu,aarch64-softmmu,riscv64-softmmu \
       --enable-tcg \
-      --enable-lto \
       --enable-slirp \
       --disable-gtk \
       --disable-sdl \
@@ -65,7 +63,7 @@ RUN mkdir -p build && cd build && \
     && ninja install
 
 # Runtime stage: minimal footprint with QMP snapshot controller + ext4 builder
-FROM debian:bookworm-slim AS runtime
+FROM debian:trixie-slim AS runtime
 
 ENV DEBIAN_FRONTEND=noninteractive
 

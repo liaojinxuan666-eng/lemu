@@ -5,7 +5,7 @@
 
 set -euo pipefail
 
-LEMU_VERSION="1.1.0"
+LEMU_VERSION="1.2.0"
 BIN_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 resolve_tool() {

@@ -15,6 +15,7 @@
 #include "hw/core/cpu.h"
 #include "exec/translation-block.h"
 #include "accel/tcg/probe.h"
+#include "accel/tcg/cpu-mmu-index.h"
 #include "cpu.h"
 #else
 #define _GNU_SOURCE

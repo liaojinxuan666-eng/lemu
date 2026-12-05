@@ -145,6 +145,39 @@ int main(int argc, char **argv)
     lemu_aot_begin_tb(dummy_jit, &tb3);
     lemu_aot_record_tb(&tb3, tb3.pc, 0x100300ULL, blk_crc, dummy_jit, 16, 4);
 
+    /* Block 4: Memory-Aware Coalesced Tight Self-Loop (64x uint64 memcpy in 1 native call!)
+     *   0: ldr  x0, [x10, #0]  (0xf9400140)
+     *   1: str  x0, [x11, #0]  (0xf9000160)
+     *   2: add  x10, x10, #8   (0x9100214a)
+     *   3: add  x11, x11, #8   (0x9100216b)
+     *   4: sub  x12, x12, #1   (0xd100058c)
+     *   5: cbnz x12, #-20      (0xb5ffff6c)
+     */
+    uint32_t blk_memcpy[6] = {
+        0xf9400140U, 0xf9000160U, 0x9100214aU,
+        0x9100216bU, 0xd100058cU, 0xb5ffff6cU
+    };
+    TranslationBlock tb4 = tb0;
+    tb4.pc = 0x400400ULL;
+    tb4.cflags = CF_PCREL | 6;
+    tb4.size = sizeof(blk_memcpy);
+    tb4.icount = 6;
+    lemu_aot_begin_tb(dummy_jit, &tb4);
+    lemu_aot_record_tb(&tb4, tb4.pc, 0x100400ULL, blk_memcpy, dummy_jit, 16, 4);
+
+    /* Block 5: NEON Vector FP32 FMLA.4S -> Host SSE/FMA
+     *   0: fmla v0.4s, v1.4s, v2.4s (0x4e22cc20)
+     *   1: ret  x30                 (0xd65f03c0)
+     */
+    uint32_t blk_fp32[2] = { 0x4e22cc20U, 0xd65f03c0U };
+    TranslationBlock tb5 = tb0;
+    tb5.pc = 0x400500ULL;
+    tb5.cflags = CF_PCREL | 2;
+    tb5.size = sizeof(blk_fp32);
+    tb5.icount = 2;
+    lemu_aot_begin_tb(dummy_jit, &tb5);
+    lemu_aot_record_tb(&tb5, tb5.pc, 0x100500ULL, blk_fp32, dummy_jit, 16, 4);
+
     lemu_aot_shutdown();
 
     /* Phase 2: Run offline native-izer v2 (-O3 -march=native) */
@@ -263,7 +296,43 @@ int main(int argc, char **argv)
 
     LemuNativeStats nst;
     lemu_native_get_stats(&nst);
-    assert(nst.enabled && nst.loaded_blocks == 4 && nst.hits == 4 && nst.fallbacks == 1);
+    /* --- Test Block 4: Memory-Aware Coalesced memcpy Loop (64 qwords in 1 call!) --- */
+    uint64_t hlo4, hhi4;
+    lemu_aot_hash128(blk_memcpy, sizeof(blk_memcpy), &hlo4, &hhi4);
+    LemuNativeFn fn4 = lemu_native_lookup(hlo4, hhi4, tb4.flags, tb4.size);
+    assert(fn4 != NULL);
+    for (uint64_t k = 0; k < 64; k++) {
+        uint64_t v = 0xa0000000ULL + k;
+        memcpy(g_sim_ram + 512 + k * 8, &v, 8);
+    }
+    gprs[10] = 0x10000ULL + 512;
+    gprs[11] = 0x10000ULL + 1024;
+    gprs[12] = 64ULL;
+    pc = 0x400400ULL;
+    assert(lemu_native_dispatch_view(&view, fn4));
+    assert(gprs[12] == 0ULL && pc == 0x400400ULL + sizeof(blk_memcpy));
+    assert(memcmp(g_sim_ram + 512, g_sim_ram + 1024, 512) == 0);
+
+    /* --- Test Block 5: NEON Vector FP32 FMLA.4S -> Host SSE/FMA --- */
+    uint64_t hlo5, hhi5;
+    lemu_aot_hash128(blk_fp32, sizeof(blk_fp32), &hlo5, &hhi5);
+    LemuNativeFn fn5 = lemu_native_lookup(hlo5, hhi5, tb5.flags, tb5.size);
+    assert(fn5 != NULL);
+    float f0[4] = { 1.0f, 2.0f, 3.0f, 4.0f };
+    float f1[4] = { 2.0f, 3.0f, 4.0f, 5.0f };
+    float f2[4] = { 10.0f, 10.0f, 10.0f, 10.0f };
+    memcpy(vregs[0], f0, 16);
+    memcpy(vregs[1], f1, 16);
+    memcpy(vregs[2], f2, 16);
+    gprs[30] = 0x800000ULL;
+    pc = 0x400500ULL;
+    assert(lemu_native_dispatch_view(&view, fn5));
+    float fout[4];
+    memcpy(fout, vregs[0], 16);
+    assert(fout[0] == 21.0f && fout[1] == 32.0f && fout[2] == 43.0f && fout[3] == 54.0f && pc == 0x800000ULL);
+
+    lemu_native_get_stats(&nst);
+    assert(nst.enabled && nst.loaded_blocks == 6 && nst.hits == 6 && nst.fallbacks == 1);
 
     lemu_native_shutdown();
     unlink(prof_path);

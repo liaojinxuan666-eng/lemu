@@ -6,8 +6,6 @@ tcg_ss = ss.source_set()
 
 tcg_ss.add(files(
   'cpu-exec.c',
-  'lemu-aot.c',
-  'lemu-native.c',
   'cpu-exec-common.c',
   'tcg-runtime.c',
   'tcg-runtime-gvec.c',
@@ -38,4 +36,9 @@ system_ss.add(files(
   'tcg-accel-ops-mttcg.c',
   'tcg-accel-ops-rr.c',
   'watchpoint.c',
+))
+
+specific_ss.add(files(
+  'lemu-aot.c',
+  'lemu-native.c',
 ))

@@ -71,6 +71,16 @@ elif [[ "$GUEST_ARCH" == "aarch64" ]]; then
     -nographic \
     "${SHARE_ARGS[@]}" \
     "$@"
+elif [[ "$GUEST_ARCH" == "riscv64" ]]; then
+  exec qemu-system-riscv64 \
+    -M virt \
+    -cpu max \
+    -accel "tcg,thread=multi,tb-size=${TB_SIZE}" \
+    -smp "$CPUS" \
+    -m "$MEM" \
+    -nographic \
+    "${SHARE_ARGS[@]}" \
+    "$@"
 else
   echo "[lemu-run] Unsupported LEMU_GUEST_ARCH=${GUEST_ARCH}" >&2
   exit 1

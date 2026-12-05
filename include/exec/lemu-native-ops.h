@@ -241,4 +241,65 @@ static inline void lemu_arm64_aese_aesmc(uint8_t *state, const uint8_t *key)
 #endif
 }
 
+
+/*
+ * 128-bit Vector FP32 (4x float32):
+ * Maps NEON FADD.4S / FMUL.4S / FMLA.4S <-> x86_64 SSE / FMA.
+ */
+static inline void lemu_v128_fadd_f32(uint8_t *dst, const uint8_t *a, const uint8_t *b)
+{
+#if defined(__SSE__)
+    __m128 va = _mm_loadu_ps((const float *)a);
+    __m128 vb = _mm_loadu_ps((const float *)b);
+    _mm_storeu_ps((float *)dst, _mm_add_ps(va, vb));
+#elif defined(__ARM_NEON)
+    vst1q_f32((float *)dst, vaddq_f32(vld1q_f32((const float *)a), vld1q_f32((const float *)b)));
+#else
+    float fa[4], fb[4], fd[4];
+    memcpy(fa, a, 16); memcpy(fb, b, 16);
+    for (int i = 0; i < 4; i++) fd[i] = fa[i] + fb[i];
+    memcpy(dst, fd, 16);
+#endif
+}
+
+static inline void lemu_v128_fmul_f32(uint8_t *dst, const uint8_t *a, const uint8_t *b)
+{
+#if defined(__SSE__)
+    __m128 va = _mm_loadu_ps((const float *)a);
+    __m128 vb = _mm_loadu_ps((const float *)b);
+    _mm_storeu_ps((float *)dst, _mm_mul_ps(va, vb));
+#elif defined(__ARM_NEON)
+    vst1q_f32((float *)dst, vmulq_f32(vld1q_f32((const float *)a), vld1q_f32((const float *)b)));
+#else
+    float fa[4], fb[4], fd[4];
+    memcpy(fa, a, 16); memcpy(fb, b, 16);
+    for (int i = 0; i < 4; i++) fd[i] = fa[i] * fb[i];
+    memcpy(dst, fd, 16);
+#endif
+}
+
+static inline void lemu_v128_fmla_f32(uint8_t *acc, const uint8_t *a, const uint8_t *b)
+{
+#if defined(__FMA__)
+    __m128 vc = _mm_loadu_ps((const float *)acc);
+    __m128 va = _mm_loadu_ps((const float *)a);
+    __m128 vb = _mm_loadu_ps((const float *)b);
+    _mm_storeu_ps((float *)acc, _mm_fmadd_ps(va, vb, vc));
+#elif defined(__SSE__)
+    __m128 vc = _mm_loadu_ps((const float *)acc);
+    __m128 va = _mm_loadu_ps((const float *)a);
+    __m128 vb = _mm_loadu_ps((const float *)b);
+    _mm_storeu_ps((float *)acc, _mm_add_ps(vc, _mm_mul_ps(va, vb)));
+#elif defined(__ARM_NEON)
+    vst1q_f32((float *)acc, vfmaq_f32(vld1q_f32((const float *)acc),
+                                      vld1q_f32((const float *)a),
+                                      vld1q_f32((const float *)b)));
+#else
+    float fc[4], fa[4], fb[4];
+    memcpy(fc, acc, 16); memcpy(fa, a, 16); memcpy(fb, b, 16);
+    for (int i = 0; i < 4; i++) fc[i] += fa[i] * fb[i];
+    memcpy(acc, fc, 16);
+#endif
+}
+
 #endif /* EXEC_LEMU_NATIVE_OPS_H */

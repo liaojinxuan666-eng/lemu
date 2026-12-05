@@ -1,9 +1,9 @@
 /*
- * LEMU Hardware-Native SIMD & Crypto Intrinsics Library (lemu-native-ops.h)
+ * LEMU Hardware-Native SIMD, Crypto & Fast-Page Cache Library (lemu-native-ops.h)
  *
- * Maps Guest 128-bit SIMD (NEON <-> SSE2/AVX2) and Crypto (ARMv8 AES <-> AES-NI)
- * directly onto host hardware instructions when compiled with -O3 -march=native
- * (x86_64) or -O3 -mcpu=native (AArch64), with bit-exact portable C fallback.
+ * Maps Guest 128-bit SIMD (NEON <-> SSE2/AVX2), AES (ARMv8 <-> AES-NI),
+ * CRC32C (ARMv8 CRC32 <-> SSE4.2), and 1-entry Last-Page TLB Cache directly
+ * onto host hardware instructions when compiled with -O3 -march=native/-mcpu=native.
  *
  * Copyright (c) 2026 LEMU Project
  * SPDX-License-Identifier: GPL-2.0-or-later
@@ -12,14 +12,67 @@
 #ifndef EXEC_LEMU_NATIVE_OPS_H
 #define EXEC_LEMU_NATIVE_OPS_H
 
+#include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
+#include "exec/lemu-native.h"
 
 #if defined(__x86_64__) || defined(_M_X64)
 #include <immintrin.h>
 #elif defined(__aarch64__) || defined(_M_ARM64)
 #include <arm_neon.h>
+#if defined(__ARM_FEATURE_CRC32)
+#include <arm_acle.h>
 #endif
+#endif
+
+/*
+ * 1-entry per-invocation Last-Page TLB Cache:
+ * Eliminates repeated SoftMMU tlb_vaddr_to_host() calls when a native block
+ * or coalesced loop reads/writes sequentially within the same 4KB Guest page.
+ */
+typedef struct LemuFastPageCache {
+    uint64_t r_page;
+    uint8_t *r_host;
+    uint64_t w_page;
+    uint8_t *w_host;
+} LemuFastPageCache;
+
+static inline void *lemu_fast_ram_ptr(LemuNativeCpuView *cpu,
+                                      LemuFastPageCache *cache,
+                                      uint64_t addr,
+                                      uint32_t size,
+                                      bool is_write)
+{
+    uint64_t off = addr & 0xfffULL;
+    if (size == 0 || (off + (uint64_t)size) > 4096ULL) {
+        return NULL;
+    }
+    uint64_t page = addr & ~0xfffULL;
+    if (!is_write) {
+        if (cache->r_host && cache->r_page == page) {
+            return cache->r_host + off;
+        }
+        uint8_t *hp = (uint8_t *)cpu->ram_ptr(cpu->env, page, 4096, false);
+        if (!hp) {
+            return cpu->ram_ptr(cpu->env, addr, size, false);
+        }
+        cache->r_page = page;
+        cache->r_host = hp;
+        return hp + off;
+    } else {
+        if (cache->w_host && cache->w_page == page) {
+            return cache->w_host + off;
+        }
+        uint8_t *hp = (uint8_t *)cpu->ram_ptr(cpu->env, page, 4096, true);
+        if (!hp) {
+            return cpu->ram_ptr(cpu->env, addr, size, true);
+        }
+        cache->w_page = page;
+        cache->w_host = hp;
+        return hp + off;
+    }
+}
 
 static inline void lemu_v128_xor(uint8_t *dst, const uint8_t *a, const uint8_t *b)
 {
@@ -28,9 +81,7 @@ static inline void lemu_v128_xor(uint8_t *dst, const uint8_t *a, const uint8_t *
     __m128i vb = _mm_loadu_si128((const __m128i *)b);
     _mm_storeu_si128((__m128i *)dst, _mm_xor_si128(va, vb));
 #elif defined(__ARM_NEON)
-    uint8x16_t va = vld1q_u8(a);
-    uint8x16_t vb = vld1q_u8(b);
-    vst1q_u8(dst, veorq_u8(va, vb));
+    vst1q_u8(dst, veorq_u8(vld1q_u8(a), vld1q_u8(b)));
 #else
     for (int i = 0; i < 16; i++) dst[i] = a[i] ^ b[i];
 #endif
@@ -69,9 +120,8 @@ static inline void lemu_v128_add_i32(uint8_t *dst, const uint8_t *a, const uint8
     __m128i vb = _mm_loadu_si128((const __m128i *)b);
     _mm_storeu_si128((__m128i *)dst, _mm_add_epi32(va, vb));
 #elif defined(__ARM_NEON)
-    uint32x4_t va = vld1q_u32((const uint32_t *)a);
-    uint32x4_t vb = vld1q_u32((const uint32_t *)b);
-    vst1q_u32((uint32_t *)dst, vaddq_u32(va, vb));
+    vst1q_u32((uint32_t *)dst, vaddq_u32(vld1q_u32((const uint32_t *)a),
+                                         vld1q_u32((const uint32_t *)b)));
 #else
     uint32_t ua[4], ub[4], ud[4];
     memcpy(ua, a, 16); memcpy(ub, b, 16);
@@ -87,9 +137,8 @@ static inline void lemu_v128_sub_i32(uint8_t *dst, const uint8_t *a, const uint8
     __m128i vb = _mm_loadu_si128((const __m128i *)b);
     _mm_storeu_si128((__m128i *)dst, _mm_sub_epi32(va, vb));
 #elif defined(__ARM_NEON)
-    uint32x4_t va = vld1q_u32((const uint32_t *)a);
-    uint32x4_t vb = vld1q_u32((const uint32_t *)b);
-    vst1q_u32((uint32_t *)dst, vsubq_u32(va, vb));
+    vst1q_u32((uint32_t *)dst, vsubq_u32(vld1q_u32((const uint32_t *)a),
+                                         vld1q_u32((const uint32_t *)b)));
 #else
     uint32_t ua[4], ub[4], ud[4];
     memcpy(ua, a, 16); memcpy(ub, b, 16);
@@ -98,7 +147,29 @@ static inline void lemu_v128_sub_i32(uint8_t *dst, const uint8_t *a, const uint8
 #endif
 }
 
-/* Portable FIPS-197 AES tables (only used if host lacks AES-NI & ARMv8 Crypto) */
+/*
+ * Hardware CRC32C (Castagnoli polynomial 0x82F63B78):
+ * Maps ARMv8 CRC32CX <-> x86_64 SSE4.2 CRC32 r64, r64.
+ */
+static inline uint32_t lemu_crc32c_u64(uint32_t crc, uint64_t val)
+{
+#if defined(__SSE4_2__)
+    return (uint32_t)_mm_crc32_u64((uint64_t)crc, val);
+#elif defined(__ARM_FEATURE_CRC32)
+    return __crc32cd(crc, val);
+#else
+    crc ^= (uint32_t)val;
+    for (int i = 0; i < 32; i++) {
+        crc = (crc & 1U) ? ((crc >> 1) ^ 0x82f63b78U) : (crc >> 1);
+    }
+    crc ^= (uint32_t)(val >> 32);
+    for (int i = 0; i < 32; i++) {
+        crc = (crc & 1U) ? ((crc >> 1) ^ 0x82f63b78U) : (crc >> 1);
+    }
+    return crc;
+#endif
+}
+
 #if !defined(__AES__) && !defined(__ARM_FEATURE_CRYPTO)
 static const uint8_t LEMU_AES_SBOX[256] = {
     0x63,0x7c,0x77,0x7b,0xf2,0x6b,0x6f,0xc5,0x30,0x01,0x67,0x2b,0xfe,0xd7,0xab,0x76,
@@ -118,17 +189,12 @@ static const uint8_t LEMU_AES_SBOX[256] = {
     0xe1,0xf8,0x98,0x11,0x69,0xd9,0x8e,0x94,0x9b,0x1e,0x87,0xe9,0xce,0x55,0x28,0xdf,
     0x8c,0xa1,0x89,0x0d,0xbf,0xe6,0x42,0x68,0x41,0x99,0x2d,0x0f,0xb0,0x54,0xbb,0x16
 };
-
 static inline uint8_t lemu_xtime(uint8_t x)
 {
     return (uint8_t)((x << 1) ^ ((x & 0x80) ? 0x1b : 0));
 }
 #endif
 
-/*
- * Standard AES Encrypt Round (ShiftRows -> SubBytes -> MixColumns -> AddRoundKey)
- * Directly matches x86_64 AESENC; maps onto native AES-NI or ARMv8 Crypto.
- */
 static inline void lemu_aes_enc_round(uint8_t *state, const uint8_t *rkey)
 {
 #if defined(__AES__)
@@ -156,12 +222,6 @@ static inline void lemu_aes_enc_round(uint8_t *state, const uint8_t *rkey)
 #endif
 }
 
-/*
- * ARMv8 AESE + AESMC fused pair:
- *   AESE(state, key): ShiftRows(SubBytes(state ^ key))
- *   AESMC(x):         MixColumns(x)
- * Identical to AESENC(state ^ key, 0) on x86_64 AES-NI!
- */
 static inline void lemu_arm64_aese_aesmc(uint8_t *state, const uint8_t *key)
 {
 #if defined(__AES__)

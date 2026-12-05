@@ -85,6 +85,8 @@ mount -t devpts devpts /dev/pts 2>/dev/null || true
 mount -t tmpfs tmpfs /tmp 2>/dev/null || true
 mount -t tmpfs tmpfs /run 2>/dev/null || true
 hostname lemu-vm 2>/dev/null || true
+mkdir -p /workspace
+mount -t 9p -o trans=virtio,version=9p2000.L,cache=loose lemu_host /workspace 2>/dev/null || true
 
 # Optional AOT warm-up workload (records hot interpreter/library TBs)
 if [ -n "${WARMUP_CMD}" ]; then

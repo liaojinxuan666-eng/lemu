@@ -116,6 +116,35 @@ int main(int argc, char **argv)
     lemu_aot_begin_tb(dummy_jit, &tb1);
     lemu_aot_record_tb(&tb1, tb1.pc, 0x100100ULL, blk_simd_aes, dummy_jit, 16, 4);
 
+    /* Block 2: Coalesced AArch64 Tight Self-Loop (10,000 iters in 1 native call!)
+     *   0: add  x0, x0, #3   (0x91000c00)
+     *   1: sub  x1, x1, #1   (0xd1000421)
+     *   2: cbnz x1, #-8      (0xb5ffffc1)
+     */
+    uint32_t blk_loop[3] = { 0x91000c00U, 0xd1000421U, 0xb5ffffc1U };
+    TranslationBlock tb2 = tb0;
+    tb2.pc = 0x400200ULL;
+    tb2.cflags = CF_PCREL | 3;
+    tb2.size = sizeof(blk_loop);
+    tb2.icount = 3;
+    lemu_aot_begin_tb(dummy_jit, &tb2);
+    lemu_aot_record_tb(&tb2, tb2.pc, 0x100200ULL, blk_loop, dummy_jit, 16, 4);
+
+    /* Block 3: AArch64 LDP + Hardware CRC32CX + STP (Last-Page Cache + SSE4.2)
+     *   0: ldp     x0, x1, [x10, #0]   (0xa9400540)
+     *   1: crc32cx w0, w0, x1          (0x9ac15c00)
+     *   2: stp     x0, x1, [x10, #32]  (0xa9020540)
+     *   3: ret     x30                 (0xd65f03c0)
+     */
+    uint32_t blk_crc[4] = { 0xa9400540U, 0x9ac15c00U, 0xa9020540U, 0xd65f03c0U };
+    TranslationBlock tb3 = tb0;
+    tb3.pc = 0x400300ULL;
+    tb3.cflags = CF_PCREL | 4;
+    tb3.size = sizeof(blk_crc);
+    tb3.icount = 4;
+    lemu_aot_begin_tb(dummy_jit, &tb3);
+    lemu_aot_record_tb(&tb3, tb3.pc, 0x100300ULL, blk_crc, dummy_jit, 16, 4);
+
     lemu_aot_shutdown();
 
     /* Phase 2: Run offline native-izer v2 (-O3 -march=native) */
@@ -158,6 +187,7 @@ int main(int argc, char **argv)
         .guest_arch = LEMU_ARCH_AARCH64,
         .env = NULL,
         .ram_ptr = sim_ram_ptr,
+        .exit_req = NULL,
     };
 
     assert(lemu_native_dispatch_view(&view, fn0));
@@ -201,9 +231,39 @@ int main(int argc, char **argv)
     assert(memcmp(vregs[0], expected, 16) == 0);
     assert(memcmp(g_sim_ram + 16, expected, 16) == 0);
 
+    /* --- Test Block 2: Coalesced Self-Loop (10,000 iters in 1 native call!) --- */
+    uint64_t hlo2, hhi2;
+    lemu_aot_hash128(blk_loop, sizeof(blk_loop), &hlo2, &hhi2);
+    LemuNativeFn fn2 = lemu_native_lookup(hlo2, hhi2, tb2.flags, tb2.size);
+    assert(fn2 != NULL);
+    gprs[0] = 0ULL;
+    gprs[1] = 10000ULL;
+    pc = 0x400200ULL;
+    assert(lemu_native_dispatch_view(&view, fn2));
+    assert(gprs[0] == 30000ULL && gprs[1] == 0ULL && pc == 0x400200ULL + sizeof(blk_loop));
+
+    /* --- Test Block 3: LDP + Hardware CRC32CX + STP --- */
+    uint64_t hlo3, hhi3;
+    lemu_aot_hash128(blk_crc, sizeof(blk_crc), &hlo3, &hhi3);
+    LemuNativeFn fn3 = lemu_native_lookup(hlo3, hhi3, tb3.flags, tb3.size);
+    assert(fn3 != NULL);
+    uint64_t crc_init = 0x12345678ULL;
+    uint64_t crc_data = 0xdeadbeefcafebabeULL;
+    memcpy(g_sim_ram + 0, &crc_init, 8);
+    memcpy(g_sim_ram + 8, &crc_data, 8);
+    gprs[10] = 0x10000ULL;
+    gprs[30] = 0x700000ULL;
+    pc = 0x400300ULL;
+    assert(lemu_native_dispatch_view(&view, fn3));
+    uint64_t out_crc = 0, out_data = 0;
+    memcpy(&out_crc, g_sim_ram + 32, 8);
+    memcpy(&out_data, g_sim_ram + 40, 8);
+    uint32_t exp_crc = lemu_crc32c_u64((uint32_t)crc_init, crc_data);
+    assert(out_crc == (uint64_t)exp_crc && out_data == crc_data && pc == 0x700000ULL);
+
     LemuNativeStats nst;
     lemu_native_get_stats(&nst);
-    assert(nst.enabled && nst.loaded_blocks == 2 && nst.hits == 2 && nst.fallbacks == 1);
+    assert(nst.enabled && nst.loaded_blocks == 4 && nst.hits == 4 && nst.fallbacks == 1);
 
     lemu_native_shutdown();
     unlink(prof_path);

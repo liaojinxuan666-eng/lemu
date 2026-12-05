@@ -303,7 +303,8 @@ static bool lemu_load_cache_file(const char *path)
     }
 
     uint64_t expected_fp = lemu_binary_fingerprint();
-    if (hdr->binary_fingerprint != expected_fp) {
+    const char *relax = getenv("LEMU_AOT_RELAX_FP");
+    if (hdr->binary_fingerprint != expected_fp && !(relax && relax[0] == '1')) {
         fprintf(stderr, "[lemu-aot] binary fingerprint mismatch in %s, ignoring cache\n", path);
         munmap(base, sz);
         return false;

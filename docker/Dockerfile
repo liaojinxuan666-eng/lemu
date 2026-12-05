@@ -74,6 +74,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     e2fsprogs \
     gcc \
     libc6-dev \
+    zstd \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /var/cache/lemu /images
 
@@ -83,11 +84,14 @@ COPY docker/lemu-run.sh /usr/local/bin/lemu-run
 COPY docker/lemu-ctl.py /usr/local/bin/lemu-ctl
 COPY docker/lemu-oci2vm.sh /usr/local/bin/lemu-oci2vm
 COPY docker/lemu-nativeize.py /usr/local/bin/lemu-nativeize
+COPY docker/lemu-bench.sh /usr/local/bin/lemu-bench
+COPY docker/lemu-build-kernel.sh /usr/local/bin/lemu-build-kernel
+COPY docker/kernel-microvm.fragment /usr/local/bin/kernel-microvm.fragment
 COPY include/exec/lemu-native.h /opt/lemu/include/exec/lemu-native.h
 COPY include/exec/lemu-native-ops.h /opt/lemu/include/exec/lemu-native-ops.h
 
 RUN chmod +x /usr/local/bin/lemu-precompile /usr/local/bin/lemu-run \
-             /usr/local/bin/lemu-ctl /usr/local/bin/lemu-oci2vm /usr/local/bin/lemu-nativeize
+             /usr/local/bin/lemu-ctl /usr/local/bin/lemu-oci2vm /usr/local/bin/lemu-nativeize /usr/local/bin/lemu-bench /usr/local/bin/lemu-build-kernel
 
 ENV PATH="/opt/lemu/bin:${PATH}"
 ENV LEMU_AOT_DIR="/var/cache/lemu"

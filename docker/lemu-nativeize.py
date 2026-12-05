@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """
-LEMU Hardware Native-izer v2 (lemu-nativeize.py)
+LEMU Hardware Native-izer v3 (lemu-nativeize.py)
 
 Post-precompile / post-run Tier-2 optimizer supporting:
   - 64-bit Integer ALU & Branches (AArch64 & x86_64)
-  - Safe Guest RAM Load/Store Fast-Path via SoftMMU tlb_vaddr_to_host()
-    with strict atomic rollback guarantee (no load after store) -> 100% TCG-safe
-  - 128-bit SIMD 1-to-1 Hardware Mapping (NEON <-> SSE2/AVX2)
-  - AES Crypto 1-to-1 Hardware Mapping (ARMv8 AESE+AESMC <-> x86_64 AES-NI)
+  - Coalesced Tight Self-Loops (AArch64 CBZ/CBNZ back-edge, x86_64 SUB/DEC+JNZ)
+    executing up to 65536 iterations per native call with interrupt exit check
+  - Safe Guest RAM Load/Store Fast-Path (LDR/STR/LDP/STP + MOV mem) with
+    1-entry Last-Page TLB Cache & strict atomic rollback guarantee
+  - 128-bit SIMD (NEON <-> SSE2/AVX2), AES (ARMv8 <-> AES-NI), CRC32C (ARMv8 <-> SSE4.2)
 
 Compiles lifted blocks with the host CPU's native optimizer
 (-O3 -march=native on x86_64 / -O3 -mcpu=native on AArch64, -shared -fPIC)
@@ -41,13 +42,10 @@ def sign_extend(val: int, bits: int) -> int:
     return (val & (sign - 1)) - (val & sign)
 
 
-def lift_aarch64_block(raw: bytes) -> tuple[list[str], bool] | None:
+def lift_aarch64_block(raw: bytes) -> dict | None:
     """
-    Lift an AArch64 basic block (Integer + Safe RAM Load/Store + NEON + AES) to C.
-    Returns (stmts, uses_mem) or None if any instruction must stay on TCG.
-    Atomic safety: if any memory access is present, state is staged in shadow
-    registers until all TLB checks pass; blocks with a load after a store are
-    rejected so a TLB miss can NEVER leave partial guest memory mutations.
+    Lift an AArch64 basic block or self-loop to C statements.
+    Returns dict {stmts, uses_mem, loop_cond} or None if TCG is required.
     """
     if len(raw) == 0 or (len(raw) % 4) != 0:
         return None
@@ -57,6 +55,7 @@ def lift_aarch64_block(raw: bytes) -> tuple[list[str], bool] | None:
     pc_updated = False
     uses_mem = False
     saw_store = False
+    loop_cond: str | None = None
     i = 0
 
     def r_read(reg: int) -> str:
@@ -75,82 +74,100 @@ def lift_aarch64_block(raw: bytes) -> tuple[list[str], bool] | None:
             i += 1
             continue
 
-        # Fused ARMv8 Crypto: AESE Vd.16B, Vn.16B followed by AESMC Vd.16B, Vd.16B
+        # Fused ARMv8 Crypto: AESE + AESMC
         if (insn & 0xFFFFFC00) == 0x4E284800 and (i + 1) < n_insns:
             next_insn = struct.unpack_from("<I", raw, (i + 1) * 4)[0]
             rd = insn & 31
             rn = (insn >> 5) & 31
             if (next_insn & 0xFFFFFC00) == 0x4E286800:
-                rd2 = next_insn & 31
-                rn2 = (next_insn >> 5) & 31
-                if rd2 == rd and rn2 == rd:
+                if (next_insn & 31) == rd and ((next_insn >> 5) & 31) == rd:
                     stmts.append(f"lemu_arm64_aese_aesmc(v[{rd}], v[{rn}]);")
                     i += 2
                     continue
 
-        # NEON 128-bit vector integer & bitwise:
-        # ADD Vd.4S, Vn.4S, Vm.4S (0x4EA08400)
-        if (insn & 0xFFE0FC00) == 0x4EA08400:
+        # ARMv8 CRC32CX Wd, Wn, Xm (0x9AC05C00)
+        if (insn & 0xFFE0FC00) == 0x9AC05C00:
             rm = (insn >> 16) & 31
             rn = (insn >> 5) & 31
             rd = insn & 31
-            stmts.append(f"lemu_v128_add_i32(v[{rd}], v[{rn}], v[{rm}]);")
+            stmts.append(r_write(rd, f"(uint64_t)lemu_crc32c_u64((uint32_t){r_read(rn)}, {r_read(rm)})"))
             i += 1
             continue
 
-        # SUB Vd.4S, Vn.4S, Vm.4S (0x6EA08400)
-        if (insn & 0xFFE0FC00) == 0x6EA08400:
-            rm = (insn >> 16) & 31
+        # NEON 128-bit vector integer & bitwise
+        if (insn & 0xFFE0FC00) == 0x4EA08400:  # ADD.4S
+            stmts.append(f"lemu_v128_add_i32(v[{insn & 31}], v[{(insn >> 5) & 31}], v[{(insn >> 16) & 31}]);")
+            i += 1
+            continue
+        if (insn & 0xFFE0FC00) == 0x6EA08400:  # SUB.4S
+            stmts.append(f"lemu_v128_sub_i32(v[{insn & 31}], v[{(insn >> 5) & 31}], v[{(insn >> 16) & 31}]);")
+            i += 1
+            continue
+        if (insn & 0xFFE0FC00) == 0x6E201C00:  # EOR.16B
+            stmts.append(f"lemu_v128_xor(v[{insn & 31}], v[{(insn >> 5) & 31}], v[{(insn >> 16) & 31}]);")
+            i += 1
+            continue
+        if (insn & 0xFFE0FC00) == 0x4E201C00:  # AND.16B
+            stmts.append(f"lemu_v128_and(v[{insn & 31}], v[{(insn >> 5) & 31}], v[{(insn >> 16) & 31}]);")
+            i += 1
+            continue
+        if (insn & 0xFFE0FC00) == 0x4EA01C00:  # ORR.16B
+            stmts.append(f"lemu_v128_or(v[{insn & 31}], v[{(insn >> 5) & 31}], v[{(insn >> 16) & 31}]);")
+            i += 1
+            continue
+
+        # LDP Xt1, Xt2, [Xn, #imm] (64-bit signed offset: 0xA9400000)
+        if (insn & 0xFFC00000) == 0xA9400000:
+            if saw_store:
+                return None
+            imm7 = sign_extend((insn >> 15) & 0x7F, 7) * 8
+            rt2 = (insn >> 10) & 31
             rn = (insn >> 5) & 31
-            rd = insn & 31
-            stmts.append(f"lemu_v128_sub_i32(v[{rd}], v[{rn}], v[{rm}]);")
+            rt1 = insn & 31
+            uses_mem = True
+            stmts.append(
+                f"{{ void *hp = lemu_fast_ram_ptr(cpu, &pcache, (uint64_t)((int64_t)g[{rn}] + {imm7}LL), 16, false); "
+                f"if (!hp) return LEMU_NATIVE_FALLBACK; "
+                f"uint64_t t1, t2; memcpy(&t1, hp, 8); memcpy(&t2, (uint8_t *)hp + 8, 8); "
+                f"{r_write(rt1, 't1')} {r_write(rt2, 't2')} }}"
+            )
             i += 1
             continue
 
-        # EOR Vd.16B, Vn.16B, Vm.16B (0x6E201C00)
-        if (insn & 0xFFE0FC00) == 0x6E201C00:
-            rm = (insn >> 16) & 31
+        # STP Xt1, Xt2, [Xn, #imm] (64-bit signed offset: 0xA9000000)
+        if (insn & 0xFFC00000) == 0xA9000000:
+            imm7 = sign_extend((insn >> 15) & 0x7F, 7) * 8
+            rt2 = (insn >> 10) & 31
             rn = (insn >> 5) & 31
-            rd = insn & 31
-            stmts.append(f"lemu_v128_xor(v[{rd}], v[{rn}], v[{rm}]);")
+            rt1 = insn & 31
+            uses_mem = True
+            saw_store = True
+            stmts.append(
+                f"{{ void *hp = lemu_fast_ram_ptr(cpu, &pcache, (uint64_t)((int64_t)g[{rn}] + {imm7}LL), 16, true); "
+                f"if (!hp) return LEMU_NATIVE_FALLBACK; "
+                f"uint64_t t1 = {r_read(rt1)}, t2 = {r_read(rt2)}; "
+                f"memcpy(hp, &t1, 8); memcpy((uint8_t *)hp + 8, &t2, 8); }}"
+            )
             i += 1
             continue
 
-        # AND Vd.16B, Vn.16B, Vm.16B (0x4E201C00)
-        if (insn & 0xFFE0FC00) == 0x4E201C00:
-            rm = (insn >> 16) & 31
-            rn = (insn >> 5) & 31
-            rd = insn & 31
-            stmts.append(f"lemu_v128_and(v[{rd}], v[{rn}], v[{rm}]);")
-            i += 1
-            continue
-
-        # ORR Vd.16B, Vn.16B, Vm.16B (0x4EA01C00)
-        if (insn & 0xFFE0FC00) == 0x4EA01C00:
-            rm = (insn >> 16) & 31
-            rn = (insn >> 5) & 31
-            rd = insn & 31
-            stmts.append(f"lemu_v128_or(v[{rd}], v[{rn}], v[{rm}]);")
-            i += 1
-            continue
-
-        # LDR Xt, [Xn, #pimm] (64-bit unsigned offset: 0xF9400000)
+        # LDR Xt, [Xn, #pimm]
         if (insn & 0xFFC00000) == 0xF9400000:
             if saw_store:
-                return None  # Reject load-after-store for strict atomic rollback
+                return None
             imm12 = ((insn >> 10) & 0xFFF) * 8
             rn = (insn >> 5) & 31
             rt = insn & 31
             uses_mem = True
             stmts.append(
-                f"{{ void *hp = cpu->ram_ptr(cpu->env, g[{rn}] + {imm12}ULL, 8, false); "
+                f"{{ void *hp = lemu_fast_ram_ptr(cpu, &pcache, g[{rn}] + {imm12}ULL, 8, false); "
                 f"if (!hp) return LEMU_NATIVE_FALLBACK; "
                 f"uint64_t tmp; memcpy(&tmp, hp, 8); {r_write(rt, 'tmp')} }}"
             )
             i += 1
             continue
 
-        # STR Xt, [Xn, #pimm] (64-bit unsigned offset: 0xF9000000)
+        # STR Xt, [Xn, #pimm]
         if (insn & 0xFFC00000) == 0xF9000000:
             imm12 = ((insn >> 10) & 0xFFF) * 8
             rn = (insn >> 5) & 31
@@ -158,14 +175,14 @@ def lift_aarch64_block(raw: bytes) -> tuple[list[str], bool] | None:
             uses_mem = True
             saw_store = True
             stmts.append(
-                f"{{ void *hp = cpu->ram_ptr(cpu->env, g[{rn}] + {imm12}ULL, 8, true); "
+                f"{{ void *hp = lemu_fast_ram_ptr(cpu, &pcache, g[{rn}] + {imm12}ULL, 8, true); "
                 f"if (!hp) return LEMU_NATIVE_FALLBACK; "
                 f"uint64_t tmp = {r_read(rt)}; memcpy(hp, &tmp, 8); }}"
             )
             i += 1
             continue
 
-        # LDR Qt, [Xn, #pimm] (128-bit SIMD load: 0x3DC00000)
+        # LDR Qt, [Xn, #pimm]
         if (insn & 0xFFC00000) == 0x3DC00000:
             if saw_store:
                 return None
@@ -174,14 +191,14 @@ def lift_aarch64_block(raw: bytes) -> tuple[list[str], bool] | None:
             rt = insn & 31
             uses_mem = True
             stmts.append(
-                f"{{ void *hp = cpu->ram_ptr(cpu->env, g[{rn}] + {imm12}ULL, 16, false); "
+                f"{{ void *hp = lemu_fast_ram_ptr(cpu, &pcache, g[{rn}] + {imm12}ULL, 16, false); "
                 f"if (!hp) return LEMU_NATIVE_FALLBACK; "
                 f"memcpy(v[{rt}], hp, 16); }}"
             )
             i += 1
             continue
 
-        # STR Qt, [Xn, #pimm] (128-bit SIMD store: 0x3D800000)
+        # STR Qt, [Xn, #pimm]
         if (insn & 0xFFC00000) == 0x3D800000:
             imm12 = ((insn >> 10) & 0xFFF) * 16
             rn = (insn >> 5) & 31
@@ -189,14 +206,14 @@ def lift_aarch64_block(raw: bytes) -> tuple[list[str], bool] | None:
             uses_mem = True
             saw_store = True
             stmts.append(
-                f"{{ void *hp = cpu->ram_ptr(cpu->env, g[{rn}] + {imm12}ULL, 16, true); "
+                f"{{ void *hp = lemu_fast_ram_ptr(cpu, &pcache, g[{rn}] + {imm12}ULL, 16, true); "
                 f"if (!hp) return LEMU_NATIVE_FALLBACK; "
                 f"memcpy(hp, v[{rt}], 16); }}"
             )
             i += 1
             continue
 
-        # ADD / SUB (64-bit immediate, non-flag-setting)
+        # ADD / SUB (64-bit immediate)
         if (insn & 0xBF800000) == 0x91000000:
             is_sub = (insn >> 30) & 1
             sh = (insn >> 22) & 1
@@ -227,7 +244,7 @@ def lift_aarch64_block(raw: bytes) -> tuple[list[str], bool] | None:
             i += 1
             continue
 
-        # ADD / SUB (64-bit shifted register, non-flag-setting)
+        # ADD / SUB (64-bit shifted register)
         if (insn & 0xBF200000) == 0x8B000000:
             is_sub = (insn >> 30) & 1
             shift_type = (insn >> 22) & 3
@@ -250,7 +267,7 @@ def lift_aarch64_block(raw: bytes) -> tuple[list[str], bool] | None:
             i += 1
             continue
 
-        # Logical shifted register (64-bit, non-flag-setting): AND/ORR/EOR
+        # Logical shifted register (AND/ORR/EOR)
         if (insn & 0x9F000000) == 0x8A000000:
             opc = (insn >> 29) & 3
             shift_type = (insn >> 22) & 3
@@ -276,7 +293,7 @@ def lift_aarch64_block(raw: bytes) -> tuple[list[str], bool] | None:
             i += 1
             continue
 
-        # MADD / MSUB (64-bit, includes MUL)
+        # MADD / MSUB / MUL
         if (insn & 0xFFE00000) == 0x9B000000:
             rm = (insn >> 16) & 31
             o0 = (insn >> 15) & 1
@@ -287,6 +304,18 @@ def lift_aarch64_block(raw: bytes) -> tuple[list[str], bool] | None:
             stmts.append(r_write(rd, f"{r_read(ra)} {op} ({r_read(rn)} * {r_read(rm)})"))
             i += 1
             continue
+
+        # Tight Self-Loop: CBZ / CBNZ Xt, #-back_off targeting offset 0 (last insn)
+        if (insn & 0xFE000000) == 0xB4000000 and i == n_insns - 1 and not uses_mem:
+            is_nz = (insn >> 24) & 1
+            imm19 = sign_extend((insn >> 5) & 0x7FFFF, 19)
+            rt = insn & 31
+            if (i + imm19) == 0:
+                loop_cond = f"({r_read(rt)} != 0ULL)" if is_nz else f"({r_read(rt)} == 0ULL)"
+                pc_updated = True
+                i += 1
+                continue
+            return None
 
         # Unconditional branch B imm26 (last insn)
         if (insn & 0xFC000000) == 0x14000000 and i == n_insns - 1:
@@ -309,12 +338,17 @@ def lift_aarch64_block(raw: bytes) -> tuple[list[str], bool] | None:
 
     if not pc_updated:
         stmts.append(f"next_pc = (*cpu->pc) + {len(raw)}ULL;")
-    return stmts, uses_mem
+    return {
+        "stmts": stmts,
+        "uses_mem": uses_mem,
+        "loop_cond": loop_cond,
+        "fallthrough_size": len(raw),
+    }
 
 
-def lift_x86_64_block(raw: bytes) -> tuple[list[str], bool] | None:
+def lift_x86_64_block(raw: bytes) -> dict | None:
     """
-    Lift an x86_64 basic block (Integer + Safe RAM Load/Store + SSE2 + AES-NI) to C.
+    Lift an x86_64 basic block (Integer + Safe RAM + SSE2 + AES-NI + CRC32C) to C.
     """
     if len(raw) == 0:
         return None
@@ -331,7 +365,20 @@ def lift_x86_64_block(raw: bytes) -> tuple[list[str], bool] | None:
             pos += 1
             continue
 
-        # SSE2 / AES-NI with 0x66 prefix (optional REX 0x40..0x4F)
+        # SSE4.2 CRC32 r64, r64: F2 [48..4F] 0F 38 F1 modrm
+        if b == 0xF2 and pos + 5 < n and 0x48 <= raw[pos + 1] <= 0x4F:
+            rex = raw[pos + 1]
+            if raw[pos + 2] == 0x0F and raw[pos + 3] == 0x38 and raw[pos + 4] == 0xF1:
+                modrm = raw[pos + 5]
+                if (modrm >> 6) == 3:
+                    dst = (((rex >> 2) & 1) << 3) | ((modrm >> 3) & 7)
+                    src = ((rex & 1) << 3) | (modrm & 7)
+                    stmts.append(f"g[{dst}] = (uint64_t)lemu_crc32c_u64((uint32_t)g[{dst}], g[{src}]);")
+                    pos += 6
+                    continue
+            return None
+
+        # SSE2 / AES-NI with 0x66 prefix
         if b == 0x66 and pos + 3 < n:
             p = pos + 1
             rex_r = 0
@@ -342,7 +389,6 @@ def lift_x86_64_block(raw: bytes) -> tuple[list[str], bool] | None:
                 p += 1
             if p + 2 < n and raw[p] == 0x0F:
                 op2 = raw[p + 1]
-                # AESENC xmm1, xmm2: 66 [REX] 0F 38 DC modrm
                 if op2 == 0x38 and p + 3 < n and raw[p + 2] == 0xDC:
                     modrm = raw[p + 3]
                     if (modrm >> 6) == 3:
@@ -351,7 +397,6 @@ def lift_x86_64_block(raw: bytes) -> tuple[list[str], bool] | None:
                         stmts.append(f"lemu_aes_enc_round(v[{dst}], v[{src}]);")
                         pos = p + 4
                         continue
-                # SSE2 PADDD/PSUBD/PXOR/PAND/POR: 66 [REX] 0F <op2> modrm
                 sse_map = {
                     0xFE: "lemu_v128_add_i32",
                     0xFA: "lemu_v128_sub_i32",
@@ -375,7 +420,6 @@ def lift_x86_64_block(raw: bytes) -> tuple[list[str], bool] | None:
             rex_b = (b & 1) << 3
             op = raw[pos + 1]
 
-            # MOV r64, imm64
             if 0xB8 <= op <= 0xBF and pos + 10 <= n:
                 rd = rex_b | (op - 0xB8)
                 imm64 = struct.unpack_from("<Q", raw, pos + 2)[0]
@@ -383,7 +427,6 @@ def lift_x86_64_block(raw: bytes) -> tuple[list[str], bool] | None:
                 pos += 10
                 continue
 
-            # MOV r/m64, r64 (reg-reg OR [base + disp0/disp8])
             if op == 0x89 and pos + 3 <= n:
                 modrm = raw[pos + 2]
                 mod = modrm >> 6
@@ -398,7 +441,7 @@ def lift_x86_64_block(raw: bytes) -> tuple[list[str], bool] | None:
                     uses_mem = True
                     saw_store = True
                     stmts.append(
-                        f"{{ void *hp = cpu->ram_ptr(cpu->env, g[{dst}], 8, true); "
+                        f"{{ void *hp = lemu_fast_ram_ptr(cpu, &pcache, g[{dst}], 8, true); "
                         f"if (!hp) return LEMU_NATIVE_FALLBACK; "
                         f"memcpy(hp, &g[{src}], 8); }}"
                     )
@@ -409,14 +452,13 @@ def lift_x86_64_block(raw: bytes) -> tuple[list[str], bool] | None:
                     uses_mem = True
                     saw_store = True
                     stmts.append(
-                        f"{{ void *hp = cpu->ram_ptr(cpu->env, (uint64_t)((int64_t)g[{dst}] + {disp8}LL), 8, true); "
+                        f"{{ void *hp = lemu_fast_ram_ptr(cpu, &pcache, (uint64_t)((int64_t)g[{dst}] + {disp8}LL), 8, true); "
                         f"if (!hp) return LEMU_NATIVE_FALLBACK; "
                         f"memcpy(hp, &g[{src}], 8); }}"
                     )
                     pos += 4
                     continue
 
-            # MOV r64, r/m64 (reg-reg OR [base + disp0/disp8])
             if op == 0x8B and pos + 3 <= n:
                 modrm = raw[pos + 2]
                 mod = modrm >> 6
@@ -432,7 +474,7 @@ def lift_x86_64_block(raw: bytes) -> tuple[list[str], bool] | None:
                         return None
                     uses_mem = True
                     stmts.append(
-                        f"{{ void *hp = cpu->ram_ptr(cpu->env, g[{src}], 8, false); "
+                        f"{{ void *hp = lemu_fast_ram_ptr(cpu, &pcache, g[{src}], 8, false); "
                         f"if (!hp) return LEMU_NATIVE_FALLBACK; "
                         f"memcpy(&g[{dst}], hp, 8); }}"
                     )
@@ -444,14 +486,13 @@ def lift_x86_64_block(raw: bytes) -> tuple[list[str], bool] | None:
                     disp8 = sign_extend(raw[pos + 3], 8)
                     uses_mem = True
                     stmts.append(
-                        f"{{ void *hp = cpu->ram_ptr(cpu->env, (uint64_t)((int64_t)g[{src}] + {disp8}LL), 8, false); "
+                        f"{{ void *hp = lemu_fast_ram_ptr(cpu, &pcache, (uint64_t)((int64_t)g[{src}] + {disp8}LL), 8, false); "
                         f"if (!hp) return LEMU_NATIVE_FALLBACK; "
                         f"memcpy(&g[{dst}], hp, 8); }}"
                     )
                     pos += 4
                     continue
 
-            # IMUL r64, r/m64
             if op == 0x0F and pos + 4 <= n and raw[pos + 2] == 0xAF:
                 modrm = raw[pos + 3]
                 if (modrm >> 6) == 3:
@@ -464,7 +505,12 @@ def lift_x86_64_block(raw: bytes) -> tuple[list[str], bool] | None:
         return None
 
     stmts.append(f"next_pc = (*cpu->pc) + {n}ULL;")
-    return stmts, uses_mem
+    return {
+        "stmts": stmts,
+        "uses_mem": uses_mem,
+        "loop_cond": None,
+        "fallthrough_size": n,
+    }
 
 
 def generate_c_source(entries: list[dict], host_arch: int, guest_arch: int, build_info: str) -> str:
@@ -472,7 +518,7 @@ def generate_c_source(entries: list[dict], host_arch: int, guest_arch: int, buil
     n_vregs = 32 if guest_arch == LEMU_ARCH_AARCH64 else 16
 
     lines = [
-        "/* Auto-generated by lemu-nativeize.py v2 — Tier-2 Hardware-Native Module */",
+        "/* Auto-generated by lemu-nativeize.py v3 — Tier-2 Hardware-Native Module */",
         "#include <stdint.h>",
         "#include <stddef.h>",
         "#include <stdbool.h>",
@@ -486,14 +532,16 @@ def generate_c_source(entries: list[dict], host_arch: int, guest_arch: int, buil
     for idx, e in enumerate(entries):
         fn_name = f"lemu_native_blk_{idx}"
         uses_mem = e["uses_mem"]
+        loop_cond = e["loop_cond"]
         uses_vec = any("v[" in st for st in e["stmts"])
 
         lines.append(f"static int {fn_name}(LemuNativeCpuView *cpu)")
         lines.append("{")
         if uses_mem:
             lines.append("    if (!cpu->ram_ptr) return LEMU_NATIVE_FALLBACK;")
+            lines.append("    LemuFastPageCache pcache = { 0, NULL, 0, NULL };")
             lines.append(f"    uint64_t g[{n_gprs}];")
-            lines.append(f"    memcpy(g, cpu->gprs, sizeof(g));")
+            lines.append("    memcpy(g, cpu->gprs, sizeof(g));")
         else:
             lines.append("    uint64_t *restrict g = cpu->gprs;")
 
@@ -507,8 +555,24 @@ def generate_c_source(entries: list[dict], host_arch: int, guest_arch: int, buil
                 lines.append(f"    for (uint32_t vi = 0; vi < {n_vregs}; vi++) v[vi] = lemu_vreg_ptr(cpu, vi);")
 
         lines.append("    uint64_t next_pc = *cpu->pc;")
-        for st in e["stmts"]:
-            lines.append(f"    {st}")
+
+        if loop_cond:
+            lines.append("    uint32_t _iter = 0;")
+            lines.append("    for (; _iter < 65536U; _iter++) {")
+            for st in e["stmts"]:
+                lines.append(f"        {st}")
+            lines.append(f"        if (!{loop_cond}) {{")
+            lines.append(f"            next_pc = (*cpu->pc) + {e['fallthrough_size']}ULL;")
+            lines.append("            break;")
+            lines.append("        }")
+            lines.append("        if ((_iter & 1023U) == 1023U && cpu->exit_req && *cpu->exit_req) {")
+            lines.append("            next_pc = *cpu->pc;")
+            lines.append("            break;")
+            lines.append("        }")
+            lines.append("    }")
+        else:
+            for st in e["stmts"]:
+                lines.append(f"    {st}")
 
         if uses_mem:
             lines.append("    memcpy(cpu->gprs, g, sizeof(g));")
@@ -540,17 +604,16 @@ def generate_c_source(entries: list[dict], host_arch: int, guest_arch: int, buil
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="LEMU Post-Run Hardware Native-izer v2")
-    ap.add_argument("--profile", required=True, help="Input hot profile JSONL (from LEMU_NATIVE_PROFILE)")
-    ap.add_argument("--out", required=True, help="Output native shared library (.so)")
-    ap.add_argument("--include-dir", default="include", help="Path to LEMU include/ directory")
-    ap.add_argument("--cc", default=os.environ.get("CC", "gcc"), help="Host C compiler")
-    ap.add_argument("--portable", action="store_true", help="Omit -march=native/-mcpu=native")
-    ap.add_argument("--keep-c", default="", help="Optional path to save generated C source")
+    ap = argparse.ArgumentParser(description="LEMU Post-Run Hardware Native-izer v3")
+    ap.add_argument("--profile", required=True)
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--include-dir", default="include")
+    ap.add_argument("--cc", default=os.environ.get("CC", "gcc"))
+    ap.add_argument("--portable", action="store_true")
+    ap.add_argument("--keep-c", default="")
     args = ap.parse_args()
 
     host_arch, host_name = detect_host_arch()
-
     total = 0
     guest_arch = 0
     seen = set()
@@ -580,26 +643,21 @@ def main() -> int:
                 res = lift_x86_64_block(raw)
 
             if res is not None:
-                stmts, uses_mem = res
-                lifted.append({
-                    "hash_lo": rec["hash_lo"],
-                    "hash_hi": rec["hash_hi"],
-                    "guest_size": int(rec["guest_size"]),
-                    "flags": int(rec.get("flags", 0)),
-                    "stmts": stmts,
-                    "uses_mem": uses_mem,
-                })
+                res["hash_lo"] = rec["hash_lo"]
+                res["hash_hi"] = rec["hash_hi"]
+                res["guest_size"] = int(rec["guest_size"])
+                res["flags"] = int(rec.get("flags", 0))
+                lifted.append(res)
 
     if not lifted:
-        print(f"[lemu-nativeize] scanned {total} blocks, 0 eligible; skipping .so generation",
-              file=sys.stderr)
+        print(f"[lemu-nativeize] scanned {total} blocks, 0 eligible", file=sys.stderr)
         return 0
 
     tune_flag = ""
     if not args.portable:
         tune_flag = "-march=native" if host_arch == LEMU_ARCH_X86_64 else "-mcpu=native"
 
-    build_info = f"{host_name}-O3{'-native' if tune_flag else '-portable'}-v2"
+    build_info = f"{host_name}-O3{'-native' if tune_flag else '-portable'}-v3"
     c_code = generate_c_source(lifted, host_arch, guest_arch, build_info)
 
     with tempfile.TemporaryDirectory(prefix="lemu-native-") as tmpdir:
@@ -612,13 +670,11 @@ def main() -> int:
         if tune_flag:
             cmd.append(tune_flag)
         cmd += [c_path, "-o", args.out]
-
-        print(f"[lemu-nativeize] compiling {len(lifted)}/{total} blocks -> {args.out}",
-              file=sys.stderr)
         subprocess.run(cmd, check=True)
 
     so_kb = os.path.getsize(args.out) / 1024.0
-    print(f"[lemu-nativeize] ready: {args.out} ({so_kb:.1f} KB, {len(lifted)} hardware-native blocks)",
+    loops = sum(1 for e in lifted if e["loop_cond"])
+    print(f"[lemu-nativeize] ready: {args.out} ({so_kb:.1f} KB, {len(lifted)} blocks, {loops} coalesced loops)",
           file=sys.stderr)
     return 0
 

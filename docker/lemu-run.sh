@@ -26,6 +26,10 @@ CPUS="${LEMU_CPUS:-$(nproc)}"
 MEM="${LEMU_MEM:-1024M}"
 TB_SIZE="${LEMU_TB_SIZE:-512}"
 SNAPSHOT="${LEMU_SNAPSHOT:-${LEMU_AOT_DIR:-/var/cache/lemu}/${GUEST_ARCH}.vmstate}"
+SHARE_ARGS=()
+if [[ -n "${LEMU_SHARE_DIR:-}" && -d "${LEMU_SHARE_DIR}" ]]; then
+  SHARE_ARGS=(-virtfs "local,path=${LEMU_SHARE_DIR},mount_tag=lemu_host,security_model=none")
+fi
 
 # Fast-path: if a matching CoW snapshot + kernel/rootfs are configured, instant-restore!
 if [[ -f "$SNAPSHOT" && -n "${LEMU_KERNEL:-}" && "${LEMU_NO_SNAPSHOT:-0}" != "1" ]]; then
@@ -55,6 +59,7 @@ if [[ "$GUEST_ARCH" == "x86_64" ]]; then
     -smp "$CPUS" \
     -m "$MEM" \
     -nographic \
+    "${SHARE_ARGS[@]}" \
     "$@"
 elif [[ "$GUEST_ARCH" == "aarch64" ]]; then
   exec qemu-system-aarch64 \
@@ -64,6 +69,7 @@ elif [[ "$GUEST_ARCH" == "aarch64" ]]; then
     -smp "$CPUS" \
     -m "$MEM" \
     -nographic \
+    "${SHARE_ARGS[@]}" \
     "$@"
 else
   echo "[lemu-run] Unsupported LEMU_GUEST_ARCH=${GUEST_ARCH}" >&2

@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# LEMU Unified CLI (v1.3.1)
+# LEMU Unified CLI (v1.4.0)
 # Single Docker-like entrypoint for cross-arch MicroVM conversion, AOT
 # precompilation, hardware native-ization, CoW snapshots, and benchmarking.
 
 set -euo pipefail
 
-LEMU_VERSION="1.3.1"
+LEMU_VERSION="1.4.0"
 BIN_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 resolve_tool() {
@@ -75,7 +75,7 @@ case "$CMD" in
     exec "$(resolve_tool lemu-build-kernel lemu-build-kernel.sh)" "$@"
     ;;
   version|-v|--version)
-    echo "LEMU v${LEMU_VERSION} (QEMU 11.1.92 base, AOT v1, Native ABI v4)"
+    echo "LEMU v${LEMU_VERSION} (QEMU 11.1.92 base, AOT v1, Native ABI v5)"
     ;;
   -h|--help|help)
     usage

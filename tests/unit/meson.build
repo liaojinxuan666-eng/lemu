@@ -228,3 +228,23 @@ if multi_target_objects != []
                   link_args: multi_target_link_args),
        suite: ['unit'])
 endif
+
+# LEMU AOT & Tier-2 Native-ization unit & concurrency stress tests
+if have_tcg and host_os == 'linux'
+  lemu_dl = cc.find_library('dl', required: false)
+  lemu_c_args = ['-DLEMU_AOT_STANDALONE_TEST', '-DTARGET_AARCH64']
+  test('test-lemu-aot',
+       executable('test-lemu-aot',
+                  sources: files('test-lemu-aot.c', '../../accel/tcg/lemu-aot.c'),
+                  c_args: lemu_c_args,
+                  dependencies: [threads, lemu_dl]),
+       suite: ['unit', 'lemu'])
+  test('test-lemu-stress',
+       executable('test-lemu-stress',
+                  sources: files('test-lemu-stress.c',
+                                 '../../accel/tcg/lemu-aot.c',
+                                 '../../accel/tcg/lemu-native.c'),
+                  c_args: lemu_c_args,
+                  dependencies: [threads, lemu_dl]),
+       suite: ['unit', 'lemu'])
+endif

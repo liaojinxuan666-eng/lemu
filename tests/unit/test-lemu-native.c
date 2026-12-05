@@ -178,6 +178,21 @@ int main(int argc, char **argv)
     lemu_aot_begin_tb(dummy_jit, &tb5);
     lemu_aot_record_tb(&tb5, tb5.pc, 0x100500ULL, blk_fp32, dummy_jit, 16, 4);
 
+    /* Block 6: AArch64 Post-Index LDR/STR + SUBS + B.NE Loop (32 qwords in 1 call!)
+     *   0: ldr  x0, [x10], #8  (0xf8408540)
+     *   1: str  x0, [x11], #8  (0xf8008560)
+     *   2: subs x12, x12, #1   (0xf100058c)
+     *   3: b.ne #-12           (0x54ffffa1)
+     */
+    uint32_t blk_postidx[4] = { 0xf8408540U, 0xf8008560U, 0xf100058cU, 0x54ffffa1U };
+    TranslationBlock tb6 = tb0;
+    tb6.pc = 0x400600ULL;
+    tb6.cflags = CF_PCREL | 4;
+    tb6.size = sizeof(blk_postidx);
+    tb6.icount = 4;
+    lemu_aot_begin_tb(dummy_jit, &tb6);
+    lemu_aot_record_tb(&tb6, tb6.pc, 0x100600ULL, blk_postidx, dummy_jit, 16, 4);
+
     lemu_aot_shutdown();
 
     /* Phase 2: Run offline native-izer v2 (-O3 -march=native) */
@@ -223,6 +238,7 @@ int main(int argc, char **argv)
         .exit_req = NULL,
         .cc_src = NULL,
         .cc_op = NULL,
+        .df = 1,
     };
 
     assert(lemu_native_dispatch_view(&view, fn0));
@@ -334,7 +350,25 @@ int main(int argc, char **argv)
     assert(fout[0] == 21.0f && fout[1] == 32.0f && fout[2] == 43.0f && fout[3] == 54.0f && pc == 0x800000ULL);
 
     lemu_native_get_stats(&nst);
-    assert(nst.enabled && nst.loaded_blocks == 6 && nst.hits == 6 && nst.fallbacks == 1);
+    /* --- Test Block 6: AArch64 Post-Index LDR/STR + SUBS + B.NE Loop --- */
+    uint64_t hlo6, hhi6;
+    lemu_aot_hash128(blk_postidx, sizeof(blk_postidx), &hlo6, &hhi6);
+    LemuNativeFn fn6 = lemu_native_lookup(hlo6, hhi6, tb6.flags, tb6.size);
+    assert(fn6 != NULL);
+    for (uint64_t k = 0; k < 32; k++) {
+        uint64_t v = 0xb0000000ULL + k;
+        memcpy(g_sim_ram + 2048 + k * 8, &v, 8);
+    }
+    gprs[10] = 0x10000ULL + 2048;
+    gprs[11] = 0x10000ULL + 2560;
+    gprs[12] = 32ULL;
+    pc = 0x400600ULL;
+    assert(lemu_native_dispatch_view(&view, fn6));
+    assert(gprs[12] == 0ULL && pc == 0x400600ULL + sizeof(blk_postidx));
+    assert(memcmp(g_sim_ram + 2048, g_sim_ram + 2560, 256) == 0);
+
+    lemu_native_get_stats(&nst);
+    assert(nst.enabled && nst.loaded_blocks == 7 && nst.hits == 7 && nst.fallbacks == 1);
 
     lemu_native_shutdown();
     unlink(prof_path);

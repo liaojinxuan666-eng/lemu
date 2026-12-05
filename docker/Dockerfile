@@ -89,7 +89,8 @@ COPY docker/lemu-run.sh /usr/local/bin/lemu-run
 COPY docker/lemu-ctl.py /usr/local/bin/lemu-ctl
 COPY docker/lemu-oci2vm.sh /usr/local/bin/lemu-oci2vm
 COPY docker/lemu-nativeize.py /usr/local/bin/lemu-nativeize
-COPY docker/lemu-bench.sh /usr/local/bin/lemu-bench
+COPY docker/lemu-bench.sh /usr/local/bin/lemu-bench /usr/local/bin/lemu-smoke
+COPY docker/lemu-smoke.sh /usr/local/bin/lemu-smoke
 COPY docker/lemu-build-kernel.sh /usr/local/bin/lemu-build-kernel
 COPY docker/kernel-microvm.fragment /usr/local/bin/kernel-microvm.fragment
 COPY include/exec/lemu-native.h /opt/lemu/include/exec/lemu-native.h

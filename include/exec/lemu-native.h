@@ -77,7 +77,12 @@ typedef struct LemuNativeStats {
 
 void lemu_native_init(void);
 void lemu_native_shutdown(void);
-bool lemu_native_is_enabled(void);
+extern bool g_lemu_native_enabled;
+
+static inline bool lemu_native_is_enabled(void)
+{
+    return __builtin_expect(g_lemu_native_enabled, 0);
+}
 
 LemuNativeFn lemu_native_lookup(uint64_t guest_hash_lo,
                                 uint64_t guest_hash_hi,

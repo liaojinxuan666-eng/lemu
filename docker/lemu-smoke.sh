@@ -66,7 +66,7 @@ def cmd(name):
 recv_msg()  # greeting
 cmd("qmp_capabilities")
 info = cmd("query-lemu-aot").get("human-readable-text", "")
-assert "lemu_version: 1.4.0" in info, f"unexpected query-lemu-aot: {info}"
+assert "lemu_version: 1.5.0" in info, f"unexpected query-lemu-aot: {info}"
 cmd("lemu-aot-flush")
 cmd("quit")
 s.close()

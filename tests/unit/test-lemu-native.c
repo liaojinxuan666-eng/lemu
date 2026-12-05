@@ -198,7 +198,7 @@ int main(int argc, char **argv)
     /* Phase 2: Run offline native-izer v2 (-O3 -march=native) */
     char cmd[512];
     snprintf(cmd, sizeof(cmd),
-             "python3 docker/lemu-nativeize.py --profile %s --out %s --include-dir include",
+             "python3 docker/lemu-nativeize.py --profile %s --out %s --include-dir include --min-insns 1",
              prof_path, so_path);
     assert(system(cmd) == 0);
 

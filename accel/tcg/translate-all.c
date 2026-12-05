@@ -321,8 +321,11 @@ TranslationBlock *tb_gen_code(CPUState *cpu, TCGTBCPUState s)
     tcg_ctx->gen_tb = tb;
     tcg_ctx->guest_mo = cpu->cc->tcg_ops->guest_default_memory_order;
 
-    /* LEMU AOT fast-path: try persistent precompiled TB cache before TCG */
-    if (phys_pc != -1 && host_pc != NULL && lemu_aot_is_enabled()) {
+    uint64_t lemu_hit_hlo = 0, lemu_hit_hhi = 0;
+    bool lemu_have_hash = false;
+
+    /* LEMU AOT fast-path: single inline branch when OFF (zero cost) */
+    if (lemu_aot_is_enabled() && phys_pc != -1 && host_pc != NULL) {
         size_t max_buf = 0;
         if ((uintptr_t)tcg_ctx->code_gen_highwater > (uintptr_t)gen_code_buf) {
             max_buf = (size_t)((uint8_t *)tcg_ctx->code_gen_highwater -
@@ -330,7 +333,9 @@ TranslationBlock *tb_gen_code(CPUState *cpu, TCGTBCPUState s)
         }
         if (lemu_aot_lookup_and_emit(tb, s.pc, phys_pc, host_pc,
                                      gen_code_buf, tb->tc.ptr, max_buf,
-                                     &gen_code_size, &search_size)) {
+                                     &gen_code_size, &search_size,
+                                     &lemu_hit_hlo, &lemu_hit_hhi)) {
+            lemu_have_hash = true;
             tcg_ctx->gen_tb = NULL;
             tb->tc.size = gen_code_size;
             flush_idcache_range((uintptr_t)tb->tc.ptr,
@@ -342,7 +347,9 @@ TranslationBlock *tb_gen_code(CPUState *cpu, TCGTBCPUState s)
 
  restart_translate:
     trace_translate_block(tb, s.pc, tb->tc.ptr);
-    lemu_aot_begin_tb(gen_code_buf, tb);
+    if (lemu_aot_is_recording()) {
+        lemu_aot_begin_tb(gen_code_buf, tb);
+    }
 
     gen_code_size = setjmp_gen_code(env, tb, s.pc, host_pc, &max_insns, &ti);
     if (unlikely(gen_code_size < 0)) {
@@ -506,11 +513,12 @@ TranslationBlock *tb_gen_code(CPUState *cpu, TCGTBCPUState s)
     }
 
  aot_hit_done:
-    if (unlikely(lemu_native_is_enabled()) && phys_pc != -1 &&
+    if (lemu_native_is_enabled() && phys_pc != -1 &&
         host_pc != NULL && tb_page_addr1(tb) == -1 && tb->size > 0) {
-        uint64_t nhlo, nhhi;
-        lemu_aot_hash128(host_pc, tb->size, &nhlo, &nhhi);
-        tb->lemu_native_fn = (void *)lemu_native_lookup(nhlo, nhhi,
+        if (!lemu_have_hash) {
+            lemu_aot_hash128(host_pc, tb->size, &lemu_hit_hlo, &lemu_hit_hhi);
+        }
+        tb->lemu_native_fn = (void *)lemu_native_lookup(lemu_hit_hlo, lemu_hit_hhi,
                                                         tb->flags, tb->size);
     }
     qatomic_set(&tcg_ctx->code_gen_ptr, (void *)

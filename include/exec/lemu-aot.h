@@ -19,7 +19,7 @@
 typedef struct TranslationBlock TranslationBlock;
 
 #define LEMU_AOT_MAGIC         0x31544F41554D454CULL /* "LEMUAOT1" */
-#define LEMU_VERSION           "1.4.0"
+#define LEMU_VERSION           "1.5.0"
 #define LEMU_AOT_VERSION       1
 #define LEMU_AOT_MAX_RELOCS    64
 
@@ -142,9 +142,19 @@ bool lemu_aot_flush(void);
 void lemu_aot_get_stats(LemuAotStats *out);
 void lemu_aot_set_runtime_anchors(const void *epilogue, const void *tb_ret);
 
-/* Fast inline-friendly mode queries */
-bool lemu_aot_is_enabled(void);
-bool lemu_aot_is_recording(void);
+/* Zero-cost inline mode queries (single predicted-not-taken branch when OFF) */
+extern bool g_lemu_aot_enabled;
+extern bool g_lemu_aot_recording;
+
+static inline bool lemu_aot_is_enabled(void)
+{
+    return __builtin_expect(g_lemu_aot_enabled, 0);
+}
+
+static inline bool lemu_aot_is_recording(void)
+{
+    return __builtin_expect(g_lemu_aot_recording, 0);
+}
 
 /* Per-thread TB recording hooks (called from tcg_out_* and translate-all.c) */
 void lemu_aot_begin_tb(const void *code_buf_rw, const void *tb_ptr);
@@ -177,7 +187,9 @@ bool lemu_aot_lookup_and_emit(TranslationBlock *tb,
                               const void *code_buf_rx,
                               size_t max_buf_size,
                               int *out_code_size,
-                              int *out_search_size);
+                              int *out_search_size,
+                              uint64_t *out_hash_lo,
+                              uint64_t *out_hash_hi);
 
 /* Low-level relocation helper exposed for unit testing */
 bool lemu_aot_apply_reloc_single(uint8_t *code_rw,

@@ -1,5 +1,5 @@
 /*
- * LEMU v1.4.0 Stability, Concurrency & Fuzz Stress Test Suite
+ * LEMU v1.5.0 Stability, Concurrency & Fuzz Stress Test Suite
  *
  * Tests:
  *  1. 8-thread MTTCG concurrent recording (4,000 unique TBs) + mid-run flush
@@ -118,7 +118,7 @@ static void *worker_lookup(void *arg)
         int csz = 0, ssz = 0;
         if (lemu_aot_lookup_and_emit(&tb, 0x99990000ULL, phys, guest,
                                      out_rw, g_sim_rx, sizeof(out_rw),
-                                     &csz, &ssz)) {
+                                     &csz, &ssz, NULL, NULL)) {
             assert(csz == 32 && ssz == 8 && tb.size == 16 && tb.icount == 4);
             uint64_t patched_tb = 0;
             memcpy(&patched_tb, out_rw + 7, 8);
@@ -256,6 +256,6 @@ int main(void)
     test_mttcg_concurrency();
     test_corrupt_files_and_fuzz();
     test_reloc_boundaries();
-    printf("ALL LEMU v1.4.0 STABILITY & STRESS TESTS PASSED!\n");
+    printf("ALL LEMU v1.5.0 STABILITY & STRESS TESTS PASSED!\n");
     return 0;
 }

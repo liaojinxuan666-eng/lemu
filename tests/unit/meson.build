@@ -231,7 +231,7 @@ endif
 
 # LEMU AOT & Tier-2 Native-ization unit & concurrency stress tests
 if have_tcg and host_os == 'linux'
-  lemu_dl = cc.find_library('dl', required: false)
+  lemu_dl = meson.get_compiler('c').find_library('dl', required: false)
   lemu_c_args = ['-DLEMU_AOT_STANDALONE_TEST', '-DTARGET_AARCH64']
   test('test-lemu-aot',
        executable('test-lemu-aot',

@@ -84,10 +84,7 @@ typedef struct LemuNativeState {
 
 static LemuNativeState g_native;
 
-bool lemu_native_is_enabled(void)
-{
-    return g_native.initialized && g_native.enabled;
-}
+bool g_lemu_native_enabled = false;
 
 void lemu_native_init(void)
 {
@@ -99,6 +96,7 @@ void lemu_native_init(void)
     if (!so_path || so_path[0] == '\0') {
         g_native.initialized = true;
         g_native.enabled = false;
+    g_lemu_native_enabled = false;
         return;
     }
 
@@ -109,6 +107,7 @@ void lemu_native_init(void)
                 so_path, dlerror());
         g_native.initialized = true;
         g_native.enabled = false;
+    g_lemu_native_enabled = false;
         return;
     }
 
@@ -120,6 +119,7 @@ void lemu_native_init(void)
         dlclose(handle);
         g_native.initialized = true;
         g_native.enabled = false;
+    g_lemu_native_enabled = false;
         return;
     }
 
@@ -131,6 +131,7 @@ void lemu_native_init(void)
         dlclose(handle);
         g_native.initialized = true;
         g_native.enabled = false;
+    g_lemu_native_enabled = false;
         return;
     }
 
@@ -138,6 +139,7 @@ void lemu_native_init(void)
         dlclose(handle);
         g_native.initialized = true;
         g_native.enabled = false;
+    g_lemu_native_enabled = false;
         return;
     }
 
@@ -150,6 +152,7 @@ void lemu_native_init(void)
         dlclose(handle);
         g_native.initialized = true;
         g_native.enabled = false;
+    g_lemu_native_enabled = false;
         return;
     }
 
@@ -178,6 +181,7 @@ void lemu_native_init(void)
     g_native.loaded_blocks = inserted;
     snprintf(g_native.so_path, sizeof(g_native.so_path), "%s", so_path);
     g_native.enabled = true;
+    g_lemu_native_enabled = true;
     g_native.initialized = true;
 
     fprintf(stderr, "[lemu-native] loaded %u hardware-native blocks from %s (%s)\n",
@@ -186,6 +190,7 @@ void lemu_native_init(void)
 #else
     g_native.initialized = true;
     g_native.enabled = false;
+    g_lemu_native_enabled = false;
 #endif
 }
 
@@ -216,6 +221,7 @@ void lemu_native_shutdown(void)
     }
 #endif
     g_native.enabled = false;
+    g_lemu_native_enabled = false;
     g_native.initialized = false;
 }
 

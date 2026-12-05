@@ -870,6 +870,8 @@ def main() -> int:
     ap.add_argument("--cc", default=os.environ.get("CC", "gcc"))
     ap.add_argument("--portable", action="store_true")
     ap.add_argument("--keep-c", default="")
+    ap.add_argument("--min-insns", type=int, default=6,
+                    help="Min lifted stmts for plain straight-line blocks (loops/SIMD/crypto/REP always kept)")
     args = ap.parse_args()
 
     host_arch, host_name = detect_host_arch()
@@ -916,11 +918,31 @@ def main() -> int:
         return 0
 
     inlined = build_superblocks(lifted)
+
+    # Profitability Cost Model: keep loops, hardware offloads (SIMD/AES/CRC32/REP),
+    # and large superblocks (>= min_insns). Tiny straight-line TBs stay in Tier-1 AOT
+    # so QEMU's 1-cycle goto_tb direct chaining is preserved without dispatch overhead.
+    hw_markers = ("lemu_v128_", "lemu_aes_", "lemu_arm64_aese", "lemu_crc32c_", "memmove(", "memset(")
+    profitable = []
+    pruned = 0
+    for e in lifted:
+        is_hw = any(any(m in st for m in hw_markers) for st in e["stmts"])
+        if e["loop_cond"] or is_hw or len(e["stmts"]) >= args.min_insns:
+            profitable.append(e)
+        else:
+            pruned += 1
+    lifted = profitable
+
+    if not lifted:
+        print(f"[lemu-nativeize] scanned {total} blocks, 0 profitable (pruned {pruned} tiny TBs to preserve TCG chaining)",
+              file=sys.stderr)
+        return 0
+
     tune_flag = ""
     if not args.portable:
         tune_flag = "-march=native" if host_arch == LEMU_ARCH_X86_64 else "-mcpu=native"
 
-    build_info = f"{host_name}-O3{'-native' if tune_flag else '-portable'}-v6"
+    build_info = f"{host_name}-O3{'-native' if tune_flag else '-portable'}-abi5"
     c_code = generate_c_source(lifted, host_arch, guest_arch, build_info)
 
     with tempfile.TemporaryDirectory(prefix="lemu-native-") as tmpdir:
@@ -938,7 +960,7 @@ def main() -> int:
     so_kb = os.path.getsize(args.out) / 1024.0
     loops = sum(1 for e in lifted if e["loop_cond"])
     print(f"[lemu-nativeize] ready: {args.out} ({so_kb:.1f} KB, {len(lifted)} blocks, "
-          f"{loops} coalesced loops, {inlined} superblock inlines)", file=sys.stderr)
+          f"{loops} coalesced loops, {inlined} superblock inlines, {pruned} tiny TBs kept on TCG)", file=sys.stderr)
     return 0
 
 

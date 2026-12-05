@@ -252,17 +252,8 @@ void lemu_aot_set_runtime_anchors(const void *epilogue, const void *tb_ret)
     g_aot.tb_ret_rx = tb_ret;
 }
 
-bool lemu_aot_is_enabled(void)
-{
-    return g_aot.initialized && g_aot.mode != LEMU_AOT_MODE_OFF;
-}
-
-bool lemu_aot_is_recording(void)
-{
-    return g_aot.initialized &&
-           (g_aot.mode == LEMU_AOT_MODE_RECORD ||
-            g_aot.mode == LEMU_AOT_MODE_HYBRID);
-}
+bool g_lemu_aot_enabled = false;
+bool g_lemu_aot_recording = false;
 
 static bool lemu_addr_in_main_binary(const void *addr)
 {
@@ -301,6 +292,7 @@ static bool lemu_load_cache_file(const char *path)
 
     const LemuAotHeader *hdr = (const LemuAotHeader *)base;
     if (hdr->magic != LEMU_AOT_MAGIC || hdr->version != LEMU_AOT_VERSION) {
+        fprintf(stderr, "[lemu-aot] bad magic/version in %s, ignoring cache\n", path);
         munmap(base, sz);
         return false;
     }
@@ -616,6 +608,9 @@ void lemu_aot_init(void)
     }
 
     g_aot.initialized = true;
+    g_lemu_aot_enabled = (g_aot.mode != LEMU_AOT_MODE_OFF);
+    g_lemu_aot_recording = (g_aot.mode == LEMU_AOT_MODE_RECORD ||
+                            g_aot.mode == LEMU_AOT_MODE_HYBRID);
     atexit(lemu_aot_shutdown);
 }
 
@@ -711,6 +706,8 @@ void lemu_aot_shutdown(void)
     g_aot.rec_blob_size = 0;
     g_aot.rec_blob_cap = 0;
     g_aot.rec_seen_cap = 0;
+    g_lemu_aot_enabled = false;
+    g_lemu_aot_recording = false;
     g_aot.initialized = false;
 }
 
@@ -950,7 +947,9 @@ bool lemu_aot_lookup_and_emit(TranslationBlock *tb,
                               const void *code_buf_rx,
                               size_t max_buf_size,
                               int *out_code_size,
-                              int *out_search_size)
+                              int *out_search_size,
+                              uint64_t *out_hash_lo,
+                              uint64_t *out_hash_hi)
 {
     if (!g_aot.initialized || !g_aot.hdr || !host_pc ||
         (tb->cflags & (CF_SINGLE_STEP | CF_BP_PAGE))) {
@@ -1057,6 +1056,8 @@ bool lemu_aot_lookup_and_emit(TranslationBlock *tb,
 
     *out_code_size = (int)match->code_size;
     *out_search_size = (int)match->search_size;
+    if (out_hash_lo) *out_hash_lo = match->guest_hash_lo;
+    if (out_hash_hi) *out_hash_hi = match->guest_hash_hi;
 
     __atomic_fetch_add(&g_aot.stat_hits, 1, __ATOMIC_RELAXED);
     return true;

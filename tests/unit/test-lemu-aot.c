@@ -202,7 +202,8 @@ static void test_record_reload_and_smc(void)
                                         code_rx,
                                         sizeof(out_buf),
                                         &out_code_sz,
-                                        &out_search_sz);
+                                        &out_search_sz,
+                                        NULL, NULL);
     assert(hit);
     assert(out_code_sz == 32);
     assert(out_search_sz == 4);
@@ -236,7 +237,8 @@ static void test_record_reload_and_smc(void)
                                             out_buf,
                                             sizeof(out_buf),
                                             &out_code_sz,
-                                            &out_search_sz);
+                                            &out_search_sz,
+                                            NULL, NULL);
     assert(!oor_hit);
 
     /* Phase 3: Self-Modifying Code (SMC) check -> MUST MISS! */
@@ -249,7 +251,8 @@ static void test_record_reload_and_smc(void)
                                             out_buf,
                                             sizeof(out_buf),
                                             &out_code_sz,
-                                            &out_search_sz);
+                                            &out_search_sz,
+                                            NULL, NULL);
     assert(!smc_hit);
 
     lemu_aot_shutdown();

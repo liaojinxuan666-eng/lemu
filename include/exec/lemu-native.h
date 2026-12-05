@@ -3,8 +3,10 @@
  *
  * Loads hardware-specialized native shared libraries (.so compiled with
  * -O3 -march=native / -mcpu=native) generated from post-precompile/runtime
- * hot profiles, while preserving 100% TCG compatibility via content-hash
- * guards and automatic fallback.
+ * hot profiles, supporting:
+ *   - 64-bit Integer ALU & Branches
+ *   - Safe Guest RAM Load/Store Fast-Path (via SoftMMU TLB lookup + TCG fallback)
+ *   - 128-bit SIMD (NEON <-> SSE2/AVX2) & Crypto (ARMv8 AES <-> AES-NI)
  *
  * Copyright (c) 2026 LEMU Project
  * SPDX-License-Identifier: GPL-2.0-or-later
@@ -17,29 +19,41 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define LEMU_NATIVE_ABI_VERSION  1
+#define LEMU_NATIVE_ABI_VERSION  2
 #define LEMU_NATIVE_SYMBOL_NAME  "lemu_native_module"
 
 #define LEMU_NATIVE_FALLBACK     0
 #define LEMU_NATIVE_HANDLED      1
 
 /*
- * Stable, QEMU-header-independent CPU register view passed to native-ized
- * functions in lemu-native.so. Pointers alias CPUArchState directly (zero-copy).
+ * Fast Guest RAM translator backed by QEMU's tlb_vaddr_to_host().
+ * Returns direct host pointer on SoftMMU TLB hit (same-page), or NULL on
+ * TLB miss / MMIO / page fault / cross-page access (triggering TCG fallback).
  */
-typedef struct LemuNativeCpuView {
-    uint64_t *gprs;       /* AArch64: env->xregs[0..31], x86_64: env->regs[0..15] */
-    uint64_t *pc;         /* AArch64: &env->pc, x86_64: &env->eip */
-    uint32_t  num_gprs;   /* 32 (AArch64) or 16 (x86_64) */
-    uint32_t  guest_arch; /* LemuArchId */
-    void     *env;        /* Raw CPUArchState* for advanced extensions */
-} LemuNativeCpuView;
+typedef void *(*LemuRamPtrFn)(void *env, uint64_t vaddr,
+                              uint32_t size, bool is_write);
 
 /*
- * Native-ized block function signature.
- * Returns LEMU_NATIVE_HANDLED (1) if executed natively (with *cpu->pc updated),
- * or LEMU_NATIVE_FALLBACK (0) to transparently fall back to Tier-1 AOT / Tier-0 TCG.
+ * Stable, QEMU-header-independent CPU register & memory view passed to
+ * native-ized functions in lemu-native.so. Zero-copy aliases CPUArchState.
  */
+typedef struct LemuNativeCpuView {
+    uint64_t    *gprs;        /* AArch64: env->xregs[0..31], x86_64: env->regs[0..15] */
+    uint64_t    *pc;          /* AArch64: &env->pc, x86_64: &env->eip */
+    uint8_t     *vregs_base;  /* Vector register file base (low 128-bit lane per reg) */
+    uint32_t     vreg_stride; /* Bytes between consecutive vector regs (256 ARM64, 16 x86) */
+    uint32_t     num_gprs;    /* 32 (AArch64) or 16 (x86_64) */
+    uint32_t     num_vregs;   /* 32 (AArch64) or 16 (x86_64) */
+    uint32_t     guest_arch;  /* LemuArchId */
+    void        *env;         /* Raw CPUArchState* passed to ram_ptr() */
+    LemuRamPtrFn ram_ptr;     /* Safe SoftMMU TLB -> Host RAM fast-path */
+} LemuNativeCpuView;
+
+static inline uint8_t *lemu_vreg_ptr(LemuNativeCpuView *cpu, uint32_t idx)
+{
+    return cpu->vregs_base + (size_t)idx * (size_t)cpu->vreg_stride;
+}
+
 typedef int (*LemuNativeFn)(LemuNativeCpuView *cpu);
 
 typedef struct LemuNativeEntry {

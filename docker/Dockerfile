@@ -84,6 +84,7 @@ COPY docker/lemu-ctl.py /usr/local/bin/lemu-ctl
 COPY docker/lemu-oci2vm.sh /usr/local/bin/lemu-oci2vm
 COPY docker/lemu-nativeize.py /usr/local/bin/lemu-nativeize
 COPY include/exec/lemu-native.h /opt/lemu/include/exec/lemu-native.h
+COPY include/exec/lemu-native-ops.h /opt/lemu/include/exec/lemu-native-ops.h
 
 RUN chmod +x /usr/local/bin/lemu-precompile /usr/local/bin/lemu-run \
              /usr/local/bin/lemu-ctl /usr/local/bin/lemu-oci2vm /usr/local/bin/lemu-nativeize

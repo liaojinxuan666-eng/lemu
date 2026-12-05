@@ -3,7 +3,8 @@
  *
  * Dynamically loads hardware-specialized native shared libraries (.so)
  * produced by lemu-nativeize.py and dispatches hot Guest TBs directly to
- * host-compiled native code with seamless TCG fallback.
+ * host-compiled native code (Integer + Safe RAM Fast-Path + SIMD/Crypto)
+ * with seamless TCG fallback.
  *
  * Copyright (c) 2026 LEMU Project
  * SPDX-License-Identifier: GPL-2.0-or-later
@@ -13,6 +14,7 @@
 #include "qemu/osdep.h"
 #include "hw/core/cpu.h"
 #include "exec/translation-block.h"
+#include "accel/tcg/probe.h"
 #include "cpu.h"
 #else
 #define _GNU_SOURCE
@@ -71,7 +73,6 @@ typedef struct LemuNativeState {
     void *dl_handle;
     char so_path[1024];
 
-    /* Read-only open-addressing hash table (lock-free for MTTCG) */
     LemuNativeSlot *table;
     uint32_t table_cap;
     uint32_t loaded_blocks;
@@ -113,7 +114,8 @@ void lemu_native_init(void)
     const LemuNativeModule *mod =
         (const LemuNativeModule *)dlsym(handle, LEMU_NATIVE_SYMBOL_NAME);
     if (!mod || mod->abi_version != LEMU_NATIVE_ABI_VERSION) {
-        fprintf(stderr, "[lemu-native] invalid ABI in %s\n", so_path);
+        fprintf(stderr, "[lemu-native] invalid ABI in %s (got %u, expect %u)\n",
+                so_path, mod ? mod->abi_version : 0, LEMU_NATIVE_ABI_VERSION);
         dlclose(handle);
         g_native.initialized = true;
         g_native.enabled = false;
@@ -257,6 +259,25 @@ void lemu_native_get_stats(LemuNativeStats *out)
 }
 
 #ifndef LEMU_AOT_STANDALONE_TEST
+/*
+ * Safe SoftMMU TLB fast-path: returns direct Host RAM pointer if the entire
+ * [addr, addr + size) access fits within a single 4KB page and hits the
+ * TCG SoftMMU TLB without fault or MMIO. Otherwise returns NULL so the
+ * native-ized block cleanly falls back to Tier-1 AOT / Tier-0 TCG.
+ */
+static void *lemu_softmmu_ram_ptr(void *env_ptr, uint64_t addr,
+                                  uint32_t size, bool is_write)
+{
+    if (size == 0 || ((addr & 0xfffULL) + (uint64_t)size) > 4096ULL) {
+        return NULL;
+    }
+    CPUArchState *env = (CPUArchState *)env_ptr;
+    int mmu_idx = cpu_mmu_index(env_cpu(env), false);
+    return tlb_vaddr_to_host(env, (vaddr)addr,
+                             is_write ? MMU_DATA_STORE : MMU_DATA_LOAD,
+                             mmu_idx);
+}
+
 bool lemu_native_dispatch(CPUState *cpu, TranslationBlock *tb)
 {
     LemuNativeFn fn = (LemuNativeFn)tb->lemu_native_fn;
@@ -270,15 +291,23 @@ bool lemu_native_dispatch(CPUState *cpu, TranslationBlock *tb)
 #if defined(TARGET_AARCH64)
     view.gprs = env->xregs;
     view.pc = &env->pc;
+    view.vregs_base = (uint8_t *)env->vfp.zregs;
+    view.vreg_stride = (uint32_t)sizeof(env->vfp.zregs[0]);
     view.num_gprs = 32;
+    view.num_vregs = 32;
     view.guest_arch = LEMU_ARCH_AARCH64;
     view.env = env;
+    view.ram_ptr = lemu_softmmu_ram_ptr;
 #elif defined(TARGET_X86_64)
     view.gprs = (uint64_t *)env->regs;
     view.pc = (uint64_t *)&env->eip;
+    view.vregs_base = (uint8_t *)env->xmm_regs;
+    view.vreg_stride = (uint32_t)sizeof(env->xmm_regs[0]);
     view.num_gprs = 16;
+    view.num_vregs = 16;
     view.guest_arch = LEMU_ARCH_X86_64;
     view.env = env;
+    view.ram_ptr = lemu_softmmu_ram_ptr;
 #else
     (void)env;
     return false;

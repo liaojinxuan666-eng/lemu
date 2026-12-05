@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+# LEMU Unified CLI (v1.1.0)
+# Single Docker-like entrypoint for cross-arch MicroVM conversion, AOT
+# precompilation, hardware native-ization, CoW snapshots, and benchmarking.
+
+set -euo pipefail
+
+LEMU_VERSION="1.1.0"
+BIN_DIR="$(cd "$(dirname "$0")" && pwd)"
+
+resolve_tool() {
+  local name="$1"
+  local fallback="$2"
+  if command -v "$name" >/dev/null 2>&1; then
+    command -v "$name"
+  elif [[ -x "${BIN_DIR}/${fallback}" ]]; then
+    echo "${BIN_DIR}/${fallback}"
+  else
+    echo "[lemu] tool not found: ${name} (${fallback})" >&2
+    exit 1
+  fi
+}
+
+usage() {
+  cat <<EOF
+LEMU v${LEMU_VERSION} — Cross-Architecture AOT + Native-ized qemu-system CLI
+
+Usage: lemu <command> [args...]
+
+Commands:
+  convert     Convert a Docker/OCI image into a bootable ext4 MicroVM rootfs
+  precompile  Record .lemu-aot cache (+ optional --snapshot and --nativeize)
+  nativeize   Compile hot profile (.prof) into host hardware-native .so
+  run         Launch cross-arch MicroVM (auto-loads .lemu-aot, .vmstate, .so)
+  snapshot    Low-level QMP snapshot capture/restore controller
+  watch       Background Online Native-izer daemon (periodic QMP flush + build)
+  stats       Query live AOT & Native-ization telemetry from a running VM
+  bench       Run 4-tier benchmark (Pure TCG vs AOT vs Native)
+  kernel      Build a lean ~4MB MicroVM Linux kernel (x86_64 or aarch64)
+  version     Print LEMU version
+EOF
+  exit 1
+}
+
+[[ $# -ge 1 ]] || usage
+CMD="$1"
+shift
+
+case "$CMD" in
+  convert)
+    exec "$(resolve_tool lemu-oci2vm lemu-oci2vm.sh)" "$@"
+    ;;
+  precompile)
+    exec "$(resolve_tool lemu-precompile lemu-precompile.sh)" "$@"
+    ;;
+  nativeize)
+    exec "$(resolve_tool lemu-nativeize lemu-nativeize.py)" "$@"
+    ;;
+  run)
+    exec "$(resolve_tool lemu-run lemu-run.sh)" "$@"
+    ;;
+  snapshot)
+    exec "$(resolve_tool lemu-ctl lemu-ctl.py)" "$@"
+    ;;
+  stats)
+    exec "$(resolve_tool lemu-ctl lemu-ctl.py)" stats "$@"
+    ;;
+  watch)
+    exec "$(resolve_tool lemu-watch lemu-watch.py)" "$@"
+    ;;
+  bench)
+    exec "$(resolve_tool lemu-bench lemu-bench.sh)" "$@"
+    ;;
+  kernel)
+    exec "$(resolve_tool lemu-build-kernel lemu-build-kernel.sh)" "$@"
+    ;;
+  version|-v|--version)
+    echo "LEMU v${LEMU_VERSION} (QEMU 11.1.92 base, AOT v1, Native ABI v3)"
+    ;;
+  -h|--help|help)
+    usage
+    ;;
+  *)
+    echo "[lemu] unknown command: ${CMD}" >&2
+    usage
+    ;;
+esac

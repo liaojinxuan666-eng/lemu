@@ -84,6 +84,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && mkdir -p /var/cache/lemu /images
 
 COPY --from=builder /opt/lemu /opt/lemu
+COPY docker/lemu /usr/local/bin/lemu
+COPY docker/lemu-watch.py /usr/local/bin/lemu-watch
 COPY docker/lemu-precompile.sh /usr/local/bin/lemu-precompile
 COPY docker/lemu-run.sh /usr/local/bin/lemu-run
 COPY docker/lemu-ctl.py /usr/local/bin/lemu-ctl
@@ -95,7 +97,7 @@ COPY docker/kernel-microvm.fragment /usr/local/bin/kernel-microvm.fragment
 COPY include/exec/lemu-native.h /opt/lemu/include/exec/lemu-native.h
 COPY include/exec/lemu-native-ops.h /opt/lemu/include/exec/lemu-native-ops.h
 
-RUN chmod +x /usr/local/bin/lemu-precompile /usr/local/bin/lemu-run \
+RUN chmod +x /usr/local/bin/lemu /usr/local/bin/lemu-watch /usr/local/bin/lemu-precompile /usr/local/bin/lemu-run \
              /usr/local/bin/lemu-ctl /usr/local/bin/lemu-oci2vm /usr/local/bin/lemu-nativeize /usr/local/bin/lemu-bench /usr/local/bin/lemu-build-kernel
 
 ENV PATH="/opt/lemu/bin:${PATH}"

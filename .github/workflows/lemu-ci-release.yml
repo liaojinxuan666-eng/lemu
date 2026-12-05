@@ -1,0 +1,138 @@
+name: LEMU Multi-Arch CI & Release
+
+on:
+  push:
+    branches: [ master, main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ master, main ]
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  audit-and-test:
+    name: Code Audit, QAPI & ASan/UBSan Stress Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential python3
+
+      - name: Validate QAPI schema with QEMU qapi-gen.py
+        run: |
+          mkdir -p /tmp/qapi-out
+          python3 scripts/qapi-gen.py -o /tmp/qapi-out qapi/qapi-schema.json
+          grep -q "qmp_lemu_aot_flush" /tmp/qapi-out/qapi-commands-machine.h
+          grep -q "qmp_query_lemu_aot" /tmp/qapi-out/qapi-commands-machine.h
+
+      - name: Lint Shell & Python tooling
+        run: |
+          bash -n docker/lemu docker/lemu-precompile.sh docker/lemu-run.sh \
+                  docker/lemu-oci2vm.sh docker/lemu-build-kernel.sh docker/lemu-bench.sh
+          python3 -m py_compile docker/lemu-ctl.py docker/lemu-nativeize.py docker/lemu-watch.py
+
+      - name: Run Unit, Tier-2 Native E2E & 8-Thread Stress Tests (ASan + UBSan)
+        run: |
+          SAN="-fsanitize=address,undefined -fno-omit-frame-pointer"
+          WARN="-O2 -Wall -Wextra -Werror -Wshadow"
+
+          gcc $WARN $SAN -DLEMU_AOT_STANDALONE_TEST -DTARGET_AARCH64 \
+              -Iinclude accel/tcg/lemu-aot.c tests/unit/test-lemu-aot.c \
+              -lpthread -ldl -o ./test-lemu-aot
+          ./test-lemu-aot
+
+          gcc $WARN -march=native $SAN -DLEMU_AOT_STANDALONE_TEST -DTARGET_AARCH64 \
+              -Iinclude accel/tcg/lemu-aot.c accel/tcg/lemu-native.c tests/unit/test-lemu-native.c \
+              -lpthread -ldl -o ./test-lemu-native
+          ./test-lemu-native ./test-lemu-native.so
+
+          gcc $WARN $SAN -DLEMU_AOT_STANDALONE_TEST -DTARGET_AARCH64 \
+              -Iinclude accel/tcg/lemu-aot.c accel/tcg/lemu-native.c tests/unit/test-lemu-stress.c \
+              -lpthread -ldl -o ./test-lemu-stress
+          ./test-lemu-stress
+
+          rm -f ./test-lemu-aot ./test-lemu-native ./test-lemu-native.so ./test-lemu-stress
+
+  docker-multiarch:
+    name: Build Multi-Arch Docker Image (amd64 + arm64)
+    needs: audit-and-test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up QEMU binfmt
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR (tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push multi-arch LEMU image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: ${{ startsWith(github.ref, 'refs/tags/v') }}
+          tags: |
+            ghcr.io/${{ github.repository }}:latest
+            ghcr.io/${{ github.repository }}:${{ github.ref_name }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  release:
+    name: Publish GitHub Release
+    needs: [ audit-and-test, docker-multiarch ]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Package overlay tarball and checksums
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          tar -czf "lemu-${TAG}-overlay.tar.gz" \
+            include/exec/lemu-aot.h \
+            include/exec/lemu-native.h \
+            include/exec/lemu-native-ops.h \
+            include/exec/translation-block.h \
+            accel/tcg/lemu-aot.c \
+            accel/tcg/lemu-native.c \
+            accel/tcg/cpu-exec.c \
+            accel/tcg/meson.build \
+            accel/tcg/monitor.c \
+            accel/tcg/tcg-all.c \
+            accel/tcg/translate-all.c \
+            qapi/machine.json \
+            tcg/tcg.c \
+            tcg/x86_64/tcg-target.c.inc \
+            tcg/aarch64/tcg-target.c.inc \
+            tests/unit/test-lemu-aot.c \
+            tests/unit/test-lemu-native.c \
+            tests/unit/test-lemu-stress.c \
+            docker/ \
+            .github/workflows/lemu-ci-release.yml
+          sha256sum "lemu-${TAG}-overlay.tar.gz" > SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            lemu-*-overlay.tar.gz
+            SHA256SUMS.txt

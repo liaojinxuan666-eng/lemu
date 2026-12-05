@@ -58,3 +58,16 @@ docker run --rm -it \
 
 - QMP `query-lemu-aot` / HMP `info lemu-aot`：实时查看 AOT 模式、缓存路径、命中率、录制数与回退数。
 - QMP `lemu-aot-flush`：在 VM 运行或暂停时原子落盘当前录制的 `.lemu-aot` 缓存（无需退出进程）。
+
+## Tier-2 硬件原生化（Native-ization）
+
+在预编译或真实运行期间设置 `LEMU_NATIVE_PROFILE=/var/cache/lemu/hot.prof`（或在 `lemu-precompile` 中加 `--nativeize`），LEMU 会自动导出热点 Guest 基本块；随后运行：
+
+```bash
+lemu-nativeize \
+  --profile /var/cache/lemu/hot.prof \
+  --out /var/cache/lemu/lemu-native-aarch64.so \
+  --include-dir /opt/lemu/include
+```
+
+`lemu-nativeize` 会将纯计算热点块提升为独立 C 代码，并用当前宿主硬件的 `gcc -O3 -march=native`（x86_64）或 `-mcpu=native`（ARM64）编译为原生 `.so`。下次启动时 `lemu-run` 自动加载该 `.so`，未命中或遇到系统/内存/异常边界时零成本回退 Tier-1 AOT / Tier-0 TCG，完整保留兼容性。

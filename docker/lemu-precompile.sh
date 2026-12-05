@@ -13,6 +13,7 @@ CPUS="$(nproc)"
 MEM="1024M"
 APPEND_EXTRA=""
 BENCH="0"
+NATIVEIZE="0"
 
 usage() {
   cat <<EOF
@@ -27,6 +28,7 @@ Usage: lemu-precompile --arch <x86_64|aarch64> --kernel <path> [options]
   --mem <size>              Guest RAM size (default: 1024M)
   --append <cmdline>        Extra kernel cmdline (e.g. "init=/sbin/lemu-init")
   --bench                   Run a second pass in load mode to compare cold vs AOT warm time
+  --nativeize               Compile hot blocks into hardware-native .so after recording
 EOF
   exit 1
 }
@@ -42,7 +44,8 @@ while [[ $# -gt 0 ]]; do
     --cpus)     CPUS="$2"; shift 2 ;;
     --mem)      MEM="$2"; shift 2 ;;
     --append)   APPEND_EXTRA="$2"; shift 2 ;;
-    --bench)    BENCH="1"; shift ;;
+    --bench)     BENCH="1"; shift ;;
+    --nativeize) NATIVEIZE="1"; shift ;;
     *)          usage ;;
   esac
 done
@@ -115,7 +118,16 @@ build_qemu_cmd QEMU_CMD
 
 echo "[lemu-precompile] Pass 1 (RECORD) -> ${AOT_FILE}"
 T0=$(date +%s%3N)
-LEMU_AOT_FILE="$AOT_FILE" LEMU_AOT_MODE="record" LEMU_AOT_STATS="1" "${QEMU_CMD[@]}"
+PROF_FILE="${AOT_FILE%.lemu-aot}.prof"
+NATIVE_SO="$(dirname "$AOT_FILE")/lemu-native-${GUEST_ARCH}.so"
+if [[ "$NATIVEIZE" == "1" ]]; then
+  LEMU_NATIVE_PROFILE="$PROF_FILE" LEMU_AOT_FILE="$AOT_FILE" LEMU_AOT_MODE="record" LEMU_AOT_STATS="1" "${QEMU_CMD[@]}"
+  NAT_BIN="$(command -v lemu-nativeize || echo "$(dirname "$0")/lemu-nativeize.py")"
+  INC_DIR="/opt/lemu/include"; [[ -d "$INC_DIR" ]] || INC_DIR="include"
+  "$NAT_BIN" --profile "$PROF_FILE" --out "$NATIVE_SO" --include-dir "$INC_DIR"
+else
+  LEMU_AOT_FILE="$AOT_FILE" LEMU_AOT_MODE="record" LEMU_AOT_STATS="1" "${QEMU_CMD[@]}"
+fi
 T1=$(date +%s%3N)
 echo "[lemu-precompile] Record pass finished in $((T1 - T0)) ms"
 

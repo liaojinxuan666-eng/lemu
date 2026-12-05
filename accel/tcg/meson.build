@@ -7,6 +7,7 @@ tcg_ss = ss.source_set()
 tcg_ss.add(files(
   'cpu-exec.c',
   'lemu-aot.c',
+  'lemu-native.c',
   'cpu-exec-common.c',
   'tcg-runtime.c',
   'tcg-runtime-gvec.c',

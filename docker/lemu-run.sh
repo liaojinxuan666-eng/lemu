@@ -17,6 +17,10 @@ fi
 export LEMU_AOT_FILE="${LEMU_AOT_FILE:-${LEMU_AOT_DIR:-/var/cache/lemu}/${GUEST_ARCH}.lemu-aot}"
 export LEMU_AOT_MODE="${LEMU_AOT_MODE:-load}"
 export LEMU_AOT_STATS="${LEMU_AOT_STATS:-1}"
+DEFAULT_NATIVE_SO="${LEMU_AOT_DIR:-/var/cache/lemu}/lemu-native-${GUEST_ARCH}.so"
+if [[ -z "${LEMU_NATIVE_SO:-}" && -f "$DEFAULT_NATIVE_SO" ]]; then
+  export LEMU_NATIVE_SO="$DEFAULT_NATIVE_SO"
+fi
 
 CPUS="${LEMU_CPUS:-$(nproc)}"
 MEM="${LEMU_MEM:-1024M}"

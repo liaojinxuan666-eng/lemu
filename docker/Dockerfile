@@ -72,6 +72,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     zlib1g \
     python3 \
     e2fsprogs \
+    gcc \
+    libc6-dev \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /var/cache/lemu /images
 
@@ -80,9 +82,11 @@ COPY docker/lemu-precompile.sh /usr/local/bin/lemu-precompile
 COPY docker/lemu-run.sh /usr/local/bin/lemu-run
 COPY docker/lemu-ctl.py /usr/local/bin/lemu-ctl
 COPY docker/lemu-oci2vm.sh /usr/local/bin/lemu-oci2vm
+COPY docker/lemu-nativeize.py /usr/local/bin/lemu-nativeize
+COPY include/exec/lemu-native.h /opt/lemu/include/exec/lemu-native.h
 
 RUN chmod +x /usr/local/bin/lemu-precompile /usr/local/bin/lemu-run \
-             /usr/local/bin/lemu-ctl /usr/local/bin/lemu-oci2vm
+             /usr/local/bin/lemu-ctl /usr/local/bin/lemu-oci2vm /usr/local/bin/lemu-nativeize
 
 ENV PATH="/opt/lemu/bin:${PATH}"
 ENV LEMU_AOT_DIR="/var/cache/lemu"

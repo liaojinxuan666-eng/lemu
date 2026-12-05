@@ -32,6 +32,7 @@
 #include "exec/mmap-lock.h"
 #include "exec/translation-block.h"
 #include "tcg/tcg.h"
+#include "exec/lemu-native.h"
 #include "qemu/atomic.h"
 #include "qemu/rcu.h"
 #include "exec/log.h"
@@ -436,6 +437,13 @@ cpu_tb_exec(CPUState *cpu, TranslationBlock *itb, int *tb_exit)
 
     if (qemu_loglevel_mask(CPU_LOG_TB_CPU | CPU_LOG_EXEC)) {
         log_cpu_exec(log_pc(cpu, itb), cpu, itb);
+    }
+
+    if (unlikely(itb->lemu_native_fn != NULL)) {
+        if (lemu_native_dispatch(cpu, itb)) {
+            *tb_exit = TB_EXIT_IDX0;
+            return NULL;
+        }
     }
 
     qemu_thread_jit_execute();

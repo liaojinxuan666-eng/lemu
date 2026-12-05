@@ -97,6 +97,7 @@ struct TranslationBlock {
     uint16_t icount;
 
     struct tb_tc tc;
+    void *lemu_native_fn;
 
     /*
      * Track tb_page_addr_t intervals that intersect this TB.

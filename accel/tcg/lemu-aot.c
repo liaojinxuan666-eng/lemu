@@ -189,6 +189,7 @@ typedef struct LemuAotState {
     LemuAotMode mode;
     bool print_stats;
     char cache_path[1024];
+    FILE *profile_fp;
 
     /* Runtime anchors in current process */
     const void *code_anchor; /* &lemu_aot_init */
@@ -584,6 +585,12 @@ void lemu_aot_init(void)
         lemu_load_cache_file(g_aot.cache_path);
     }
 
+    const char *prof_path = getenv("LEMU_NATIVE_PROFILE");
+    if (prof_path && prof_path[0] != '\0' &&
+        (g_aot.mode == LEMU_AOT_MODE_RECORD || g_aot.mode == LEMU_AOT_MODE_HYBRID)) {
+        g_aot.profile_fp = fopen(prof_path, "wb");
+    }
+
     g_aot.initialized = true;
     atexit(lemu_aot_shutdown);
 }
@@ -595,6 +602,11 @@ bool lemu_aot_flush(void)
     }
     if (g_aot.mode != LEMU_AOT_MODE_RECORD && g_aot.mode != LEMU_AOT_MODE_HYBRID) {
         return true;
+    }
+    if (g_aot.profile_fp) {
+        pthread_mutex_lock(&g_aot.rec_lock);
+        fflush(g_aot.profile_fp);
+        pthread_mutex_unlock(&g_aot.rec_lock);
     }
     return lemu_save_cache_file(g_aot.cache_path);
 }
@@ -642,6 +654,11 @@ void lemu_aot_shutdown(void)
                 (unsigned long long)__atomic_load_n(&g_aot.stat_recorded, __ATOMIC_RELAXED),
                 (unsigned long long)__atomic_load_n(&g_aot.stat_skipped, __ATOMIC_RELAXED),
                 (unsigned long long)__atomic_load_n(&g_aot.stat_reloc_fail, __ATOMIC_RELAXED));
+    }
+
+    if (g_aot.profile_fp) {
+        fclose(g_aot.profile_fp);
+        g_aot.profile_fp = NULL;
     }
 
     if (g_aot.mmap_base && g_aot.mmap_base != MAP_FAILED) {
@@ -871,6 +888,21 @@ void lemu_aot_record_tb(const TranslationBlock *tb,
 
     memcpy(g_aot.rec_blob + g_aot.rec_blob_size, code_buf_rw, blob_chunk);
     g_aot.rec_blob_size += blob_chunk;
+
+    if (g_aot.profile_fp && tb->size <= 512) {
+        const uint8_t *gb = (const uint8_t *)host_pc;
+        fprintf(g_aot.profile_fp,
+                "{\"hash_lo\":\"%016llx\",\"hash_hi\":\"%016llx\","
+                "\"guest_arch\":%u,\"guest_size\":%u,\"flags\":%u,"
+                "\"pc\":\"0x%016llx\",\"bytes\":\"",
+                (unsigned long long)hlo, (unsigned long long)hhi,
+                (unsigned)lemu_guest_arch(), (unsigned)tb->size,
+                (unsigned)tb->flags, (unsigned long long)pc);
+        for (uint16_t bi = 0; bi < tb->size; bi++) {
+            fprintf(g_aot.profile_fp, "%02x", gb[bi]);
+        }
+        fprintf(g_aot.profile_fp, "\"}\n");
+    }
 
     pthread_mutex_unlock(&g_aot.rec_lock);
     __atomic_fetch_add(&g_aot.stat_recorded, 1, __ATOMIC_RELAXED);

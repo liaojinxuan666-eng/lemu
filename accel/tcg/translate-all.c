@@ -23,6 +23,7 @@
 #include "disas/disas.h"
 #include "tcg/tcg.h"
 #include "exec/lemu-aot.h"
+#include "exec/lemu-native.h"
 #include "qemu/cacheflush.h"
 #include "exec/mmap-lock.h"
 #include "tb-internal.h"
@@ -304,6 +305,7 @@ TranslationBlock *tb_gen_code(CPUState *cpu, TCGTBCPUState s)
 
     gen_code_buf = tcg_ctx->code_gen_ptr;
     tb->tc.ptr = tcg_splitwx_to_rx(gen_code_buf);
+    tb->lemu_native_fn = NULL;
     if (!(s.cflags & CF_PCREL)) {
         tb->pc = s.pc;
     }
@@ -504,6 +506,13 @@ TranslationBlock *tb_gen_code(CPUState *cpu, TCGTBCPUState s)
     }
 
  aot_hit_done:
+    if (unlikely(lemu_native_is_enabled()) && phys_pc != -1 &&
+        host_pc != NULL && tb_page_addr1(tb) == -1 && tb->size > 0) {
+        uint64_t nhlo, nhhi;
+        lemu_aot_hash128(host_pc, tb->size, &nhlo, &nhhi);
+        tb->lemu_native_fn = (void *)lemu_native_lookup(nhlo, nhhi,
+                                                        tb->flags, tb->size);
+    }
     qatomic_set(&tcg_ctx->code_gen_ptr, (void *)
         ROUND_UP((uintptr_t)gen_code_buf + gen_code_size + search_size,
                  CODE_GEN_ALIGN));

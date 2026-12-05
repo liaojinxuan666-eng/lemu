@@ -29,6 +29,7 @@
 #include "exec/icount.h"
 #include "tcg/startup.h"
 #include "exec/lemu-aot.h"
+#include "exec/lemu-native.h"
 #include "qapi/error.h"
 #include "qapi/qapi-builtin-type-infos.h"
 #include "qemu/error-report.h"
@@ -176,6 +177,7 @@ static int tcg_init_machine(AccelState *as, MachineState *ms)
      */
     tcg_prologue_init();
     lemu_aot_init();
+    lemu_native_init();
 #endif
 
 #ifdef CONFIG_USER_ONLY

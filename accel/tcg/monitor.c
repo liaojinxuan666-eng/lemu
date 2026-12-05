@@ -15,6 +15,7 @@
 #include "system/tcg.h"
 #include "tcg/tcg.h"
 #include "exec/lemu-aot.h"
+#include "exec/lemu-native.h"
 #include "internal-common.h"
 
 HumanReadableText *qmp_x_query_jit(Error **errp)
@@ -60,6 +61,20 @@ HumanReadableText *qmp_query_lemu_aot(Error **errp)
         m, st.cache_path[0] ? st.cache_path : "(none)",
         st.loaded_entries, st.hits, st.misses, rate,
         st.recorded, st.skipped, st.reloc_fail);
+
+    {
+        LemuNativeStats nst;
+        lemu_native_get_stats(&nst);
+        g_string_append_printf(buf,
+            "native_enabled: %s\n"
+            "native_so: %s\n"
+            "native_blocks: %u\n"
+            "native_hits: %" PRIu64 "\n"
+            "native_fallbacks: %" PRIu64 "\n",
+            nst.enabled ? "yes" : "no",
+            nst.so_path[0] ? nst.so_path : "(none)",
+            nst.loaded_blocks, nst.hits, nst.fallbacks);
+    }
 
     return human_readable_text_from_str(buf);
 }

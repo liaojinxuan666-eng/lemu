@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# LEMU Unified CLI (v1.3.0)
+# LEMU Unified CLI (v1.3.1)
 # Single Docker-like entrypoint for cross-arch MicroVM conversion, AOT
 # precompilation, hardware native-ization, CoW snapshots, and benchmarking.
 
 set -euo pipefail
 
-LEMU_VERSION="1.3.0"
+LEMU_VERSION="1.3.1"
 BIN_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 resolve_tool() {

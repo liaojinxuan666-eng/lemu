@@ -1,7 +1,7 @@
 /*
  * LEMU AOT (Ahead-Of-Time) Persistent TranslationBlock Cache
  *
- * Implements a lock-free mmap-backed persistent native TB cache with
+ * Implements a lock-free mmap read path (with mutex-protected recording/flushing) for
  * content-addressed guest instruction hashing and deterministic
  * x86_64 / AArch64 relocation patching.
  *

@@ -19,7 +19,7 @@
 typedef struct TranslationBlock TranslationBlock;
 
 #define LEMU_AOT_MAGIC         0x31544F41554D454CULL /* "LEMUAOT1" */
-#define LEMU_VERSION           "1.3.0"
+#define LEMU_VERSION           "1.3.1"
 #define LEMU_AOT_VERSION       1
 #define LEMU_AOT_MAX_RELOCS    64
 

@@ -245,6 +245,20 @@ SRST
     Show dynamic compiler info.
 ERST
 
+#if defined(CONFIG_TCG)
+    {
+        .name       = "lemu-aot",
+        .args_type  = "",
+        .params     = "",
+        .help       = "show LEMU AOT and Tier-2 native-ization statistics",
+    },
+#endif
+
+SRST
+  ``info lemu-aot``
+    Show LEMU AOT persistent cache and Tier-2 native-ization statistics.
+ERST
+
     {
         .name       = "sync-profile",
         .args_type  = "mean:-m,no_coalesce:-n,max:i?",

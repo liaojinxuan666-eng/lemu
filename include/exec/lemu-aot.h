@@ -19,7 +19,7 @@
 typedef struct TranslationBlock TranslationBlock;
 
 #define LEMU_AOT_MAGIC         0x31544F41554D454CULL /* "LEMUAOT1" */
-#define LEMU_VERSION           "1.2.0"
+#define LEMU_VERSION           "1.3.0"
 #define LEMU_AOT_VERSION       1
 #define LEMU_AOT_MAX_RELOCS    64
 
@@ -93,7 +93,7 @@ typedef struct LemuAotEntry {
     uint32_t reserved;
 } LemuAotEntry;
 
-/* On-disk file header (64 bytes) */
+/* On-disk file header (88 bytes) */
 typedef struct LemuAotHeader {
     uint64_t magic;
     uint32_t version;
@@ -111,6 +111,9 @@ typedef struct LemuAotHeader {
     uint64_t blob_offset;
     uint64_t blob_size;
 } LemuAotHeader;
+
+_Static_assert(sizeof(LemuAotHeader) == 88, "LemuAotHeader size mismatch");
+_Static_assert(sizeof(LemuAotEntry) == 88, "LemuAotEntry size mismatch");
 
 /* Bucket entry in the on-disk open-addressing index */
 typedef struct LemuAotBucket {

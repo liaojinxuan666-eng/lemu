@@ -221,6 +221,8 @@ int main(int argc, char **argv)
         .env = NULL,
         .ram_ptr = sim_ram_ptr,
         .exit_req = NULL,
+        .cc_src = NULL,
+        .cc_op = NULL,
     };
 
     assert(lemu_native_dispatch_view(&view, fn0));

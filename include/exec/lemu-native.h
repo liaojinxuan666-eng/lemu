@@ -17,7 +17,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define LEMU_NATIVE_ABI_VERSION  3
+#define LEMU_NATIVE_ABI_VERSION  4
 #define LEMU_NATIVE_SYMBOL_NAME  "lemu_native_module"
 
 #define LEMU_NATIVE_FALLBACK     0
@@ -37,6 +37,8 @@ typedef struct LemuNativeCpuView {
     void             *env;         /* Raw CPUArchState* */
     LemuRamPtrFn      ram_ptr;     /* Safe SoftMMU TLB -> Host RAM fast-path */
     const volatile uint32_t *exit_req; /* Non-zero when host interrupt/exit requested */
+    uint64_t         *cc_src;      /* x86_64: &env->cc_src (explicit EFLAGS when cc_op==0) */
+    uint32_t         *cc_op;       /* x86_64: &env->cc_op (0 == CC_OP_EFLAGS) */
 } LemuNativeCpuView;
 
 static inline uint8_t *lemu_vreg_ptr(LemuNativeCpuView *cpu, uint32_t idx)

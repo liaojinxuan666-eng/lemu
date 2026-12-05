@@ -302,4 +302,56 @@ static inline void lemu_v128_fmla_f32(uint8_t *acc, const uint8_t *a, const uint
 #endif
 }
 
+
+/*
+ * Exact x86_64 EFLAGS computation helpers (CF=0x01, PF=0x04, AF=0x10, ZF=0x40, SF=0x80, OF=0x800).
+ * Used by Tier-2 x86_64 native-ized blocks to write back CC_OP_EFLAGS (cc_op = 0, cc_src = flags).
+ */
+static inline uint64_t lemu_x86_pf(uint8_t low8)
+{
+    uint32_t x = low8;
+    x ^= x >> 4;
+    x ^= x >> 2;
+    x ^= x >> 1;
+    return ((x & 1U) == 0U) ? 0x04ULL : 0ULL;
+}
+
+static inline uint64_t lemu_x86_flags_logic64(uint64_t res)
+{
+    uint64_t f = lemu_x86_pf((uint8_t)res);
+    if (res == 0) f |= 0x40ULL;        /* ZF */
+    if (res >> 63) f |= 0x80ULL;       /* SF */
+    return f;
+}
+
+static inline uint64_t lemu_x86_flags_add64(uint64_t a, uint64_t b, uint64_t res)
+{
+    uint64_t f = lemu_x86_flags_logic64(res);
+    if (res < a) f |= 0x01ULL;         /* CF */
+    if (((a ^ b ^ res) & 0x10ULL) != 0) f |= 0x10ULL; /* AF */
+    if ((((~(a ^ b)) & (a ^ res)) >> 63) != 0) f |= 0x800ULL; /* OF */
+    return f;
+}
+
+static inline uint64_t lemu_x86_flags_sub64(uint64_t a, uint64_t b, uint64_t res)
+{
+    uint64_t f = lemu_x86_flags_logic64(res);
+    if (a < b) f |= 0x01ULL;           /* CF */
+    if (((a ^ b ^ res) & 0x10ULL) != 0) f |= 0x10ULL; /* AF */
+    if ((((a ^ b) & (a ^ res)) >> 63) != 0) f |= 0x800ULL; /* OF */
+    return f;
+}
+
+static inline uint64_t lemu_rol64(uint64_t v, unsigned s)
+{
+    s &= 63U;
+    return s ? ((v << s) | (v >> (64U - s))) : v;
+}
+
+static inline uint64_t lemu_ror64(uint64_t v, unsigned s)
+{
+    s &= 63U;
+    return s ? ((v >> s) | (v << (64U - s))) : v;
+}
+
 #endif /* EXEC_LEMU_NATIVE_OPS_H */

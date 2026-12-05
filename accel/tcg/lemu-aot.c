@@ -134,7 +134,9 @@ static inline uint64_t lemu_prefix_key(uint64_t phys_pc,
                                        const void *host_pc)
 {
     uint32_t first4 = 0;
-    memcpy(&first4, host_pc, sizeof(first4));
+    size_t page_rem = 4096U - (size_t)(phys_pc & 0xfffULL);
+    size_t copy_n = page_rem < sizeof(first4) ? page_rem : sizeof(first4);
+    memcpy(&first4, host_pc, copy_n);
 
     uint64_t k = (phys_pc & 0xfffULL);
     k ^= ((uint64_t)flags << 12);
@@ -156,13 +158,21 @@ static uint64_t lemu_binary_fingerprint(void)
         struct stat st;
         if (fstat(fd, &st) == 0) {
             fp = splitmix64(fp ^ (uint64_t)st.st_size);
-            fp = splitmix64(fp ^ (uint64_t)st.st_mtime);
             uint8_t buf[4096];
             ssize_t n = read(fd, buf, sizeof(buf));
             if (n > 0) {
                 uint64_t lo, hi;
                 lemu_aot_hash128(buf, (size_t)n, &lo, &hi);
                 fp = splitmix64(fp ^ lo ^ hi);
+            }
+            if (st.st_size > (off_t)sizeof(buf) &&
+                lseek(fd, st.st_size - (off_t)sizeof(buf), SEEK_SET) >= 0) {
+                ssize_t n2 = read(fd, buf, sizeof(buf));
+                if (n2 > 0) {
+                    uint64_t lo2, hi2;
+                    lemu_aot_hash128(buf, (size_t)n2, &lo2, &hi2);
+                    fp = splitmix64(fp ^ lo2 ^ hi2);
+                }
             }
         }
         close(fd);

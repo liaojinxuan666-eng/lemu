@@ -305,6 +305,8 @@ bool lemu_native_dispatch(CPUState *cpu, TranslationBlock *tb)
     view.env = env;
     view.ram_ptr = lemu_softmmu_ram_ptr;
     view.exit_req = (const volatile uint32_t *)&cpu->exit_request;
+    view.cc_src = NULL;
+    view.cc_op = NULL;
 #elif defined(TARGET_X86_64)
     view.gprs = (uint64_t *)env->regs;
     view.pc = (uint64_t *)&env->eip;
@@ -316,6 +318,8 @@ bool lemu_native_dispatch(CPUState *cpu, TranslationBlock *tb)
     view.env = env;
     view.ram_ptr = lemu_softmmu_ram_ptr;
     view.exit_req = (const volatile uint32_t *)&cpu->exit_request;
+    view.cc_src = (uint64_t *)&env->cc_src;
+    view.cc_op = &env->cc_op;
 #else
     (void)env;
     return false;

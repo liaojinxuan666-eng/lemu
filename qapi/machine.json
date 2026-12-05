@@ -1817,6 +1817,30 @@
   'features': [ 'unstable' ] }
 
 ##
+# @query-lemu-aot:
+#     Query LEMU AOT persistent TranslationBlock cache statistics
+#
+# Returns: LEMU AOT cache mode, path, and hit/miss telemetry
+#
+# Since: 11.2
+##
+{ 'command': 'query-lemu-aot',
+  'returns': 'HumanReadableText',
+  'if': 'CONFIG_TCG' }
+
+##
+# @lemu-aot-flush:
+#     Atomically flush recorded LEMU AOT TranslationBlocks to disk
+#
+# Returns: Status summary of the flushed AOT cache file
+#
+# Since: 11.2
+##
+{ 'command': 'lemu-aot-flush',
+  'returns': 'HumanReadableText',
+  'if': 'CONFIG_TCG' }
+
+##
 # @x-query-numa:
 #     Query NUMA topology information
 #

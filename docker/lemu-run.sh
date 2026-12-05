@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # LEMU Production Container Entrypoint for Cross-Arch qemu-system
-# Automatically binds persistent .lemu-aot cache + MTTCG + lean MicroVM machine.
+# Auto-detects .lemu-aot cache AND optional .vmstate CoW snapshot for instant boot.
 
 set -euo pipefail
 
@@ -21,6 +21,27 @@ export LEMU_AOT_STATS="${LEMU_AOT_STATS:-1}"
 CPUS="${LEMU_CPUS:-$(nproc)}"
 MEM="${LEMU_MEM:-1024M}"
 TB_SIZE="${LEMU_TB_SIZE:-512}"
+SNAPSHOT="${LEMU_SNAPSHOT:-${LEMU_AOT_DIR:-/var/cache/lemu}/${GUEST_ARCH}.vmstate}"
+
+# Fast-path: if a matching CoW snapshot + kernel/rootfs are configured, instant-restore!
+if [[ -f "$SNAPSHOT" && -n "${LEMU_KERNEL:-}" && "${LEMU_NO_SNAPSHOT:-0}" != "1" ]]; then
+  CTL_BIN="$(command -v lemu-ctl || echo "$(dirname "$0")/lemu-ctl.py")"
+  CTL_ARGS=(
+    restore
+    --arch "$GUEST_ARCH"
+    --kernel "$LEMU_KERNEL"
+    --aot-file "$LEMU_AOT_FILE"
+    --snapshot "$SNAPSHOT"
+    --cpus "$CPUS"
+    --mem "$MEM"
+    --tb-size "$TB_SIZE"
+    --aot-mode "$LEMU_AOT_MODE"
+  )
+  [[ -n "${LEMU_INITRD:-}" ]] && CTL_ARGS+=(--initrd "$LEMU_INITRD")
+  [[ -n "${LEMU_ROOTFS:-}" ]] && CTL_ARGS+=(--rootfs "$LEMU_ROOTFS")
+  [[ -n "${LEMU_APPEND:-}" ]] && CTL_ARGS+=(--append "$LEMU_APPEND")
+  exec "$CTL_BIN" "${CTL_ARGS[@]}"
+fi
 
 if [[ "$GUEST_ARCH" == "x86_64" ]]; then
   exec qemu-system-x86_64 \

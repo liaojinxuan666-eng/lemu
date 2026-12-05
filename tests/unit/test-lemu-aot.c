@@ -164,6 +164,12 @@ static void test_record_reload_and_smc(void)
     lemu_aot_record_tb(&tb_rec, tb_rec.pc, 0x00101020ULL, guest_code,
                        jit_buf, 32, 4);
 
+    /* Verify live mid-run flush and stats query (used by QMP lemu-aot-flush) */
+    assert(lemu_aot_flush());
+    LemuAotStats st;
+    lemu_aot_get_stats(&st);
+    assert(st.enabled && st.mode == LEMU_AOT_MODE_RECORD && st.recorded == 1);
+
     lemu_aot_shutdown();
 
     /* Phase 2: Load mode (simulated new process with different TB address) */

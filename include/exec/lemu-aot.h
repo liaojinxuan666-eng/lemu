@@ -118,9 +118,24 @@ typedef struct LemuAotBucket {
     uint32_t next_idx;  /* Chaining index in entry_next or UINT32_MAX */
 } LemuAotBucket;
 
+/* Live telemetry snapshot */
+typedef struct LemuAotStats {
+    bool enabled;
+    LemuAotMode mode;
+    uint32_t loaded_entries;
+    uint64_t hits;
+    uint64_t misses;
+    uint64_t recorded;
+    uint64_t skipped;
+    uint64_t reloc_fail;
+    char cache_path[1024];
+} LemuAotStats;
+
 /* Runtime lifecycle */
 void lemu_aot_init(void);
 void lemu_aot_shutdown(void);
+bool lemu_aot_flush(void);
+void lemu_aot_get_stats(LemuAotStats *out);
 void lemu_aot_set_runtime_anchors(const void *epilogue, const void *tb_ret);
 
 /* Fast inline-friendly mode queries */

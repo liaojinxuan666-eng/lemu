@@ -588,6 +588,34 @@ void lemu_aot_init(void)
     atexit(lemu_aot_shutdown);
 }
 
+bool lemu_aot_flush(void)
+{
+    if (!g_aot.initialized) {
+        return false;
+    }
+    if (g_aot.mode != LEMU_AOT_MODE_RECORD && g_aot.mode != LEMU_AOT_MODE_HYBRID) {
+        return true;
+    }
+    return lemu_save_cache_file(g_aot.cache_path);
+}
+
+void lemu_aot_get_stats(LemuAotStats *out)
+{
+    if (!out) {
+        return;
+    }
+    memset(out, 0, sizeof(*out));
+    out->enabled = lemu_aot_is_enabled();
+    out->mode = g_aot.mode;
+    out->loaded_entries = g_aot.hdr ? g_aot.hdr->entry_count : 0;
+    out->hits = __atomic_load_n(&g_aot.stat_hits, __ATOMIC_RELAXED);
+    out->misses = __atomic_load_n(&g_aot.stat_misses, __ATOMIC_RELAXED);
+    out->recorded = __atomic_load_n(&g_aot.stat_recorded, __ATOMIC_RELAXED);
+    out->skipped = __atomic_load_n(&g_aot.stat_skipped, __ATOMIC_RELAXED);
+    out->reloc_fail = __atomic_load_n(&g_aot.stat_reloc_fail, __ATOMIC_RELAXED);
+    snprintf(out->cache_path, sizeof(out->cache_path), "%s", g_aot.cache_path);
+}
+
 void lemu_aot_shutdown(void)
 {
     if (!g_aot.initialized) {

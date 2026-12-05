@@ -1,7 +1,5 @@
 #!/usr/bin/env bash
-# LEMU AOT Precompiler for Cross-Arch qemu-system
-# Boots a guest kernel/initrd/rootfs once in record mode to generate a persistent
-# .lemu-aot TranslationBlock cache, then optionally verifies warm-boot hit rate.
+# LEMU AOT Precompiler + Optional CoW Snapshot Builder for Cross-Arch qemu-system
 
 set -euo pipefail
 
@@ -10,6 +8,7 @@ KERNEL=""
 INITRD=""
 ROOTFS=""
 AOT_FILE=""
+SNAPSHOT=""
 CPUS="$(nproc)"
 MEM="1024M"
 APPEND_EXTRA=""
@@ -21,11 +20,12 @@ Usage: lemu-precompile --arch <x86_64|aarch64> --kernel <path> [options]
   --arch <x86_64|aarch64>   Target guest architecture
   --kernel <path>           Linux kernel image (bzImage / Image)
   --initrd <path>           Optional initramfs image
-  --rootfs <path>           Optional raw/qcow2 rootfs disk image
+  --rootfs <path>           Optional raw/ext4 rootfs disk image
   --aot-file <path>         Output .lemu-aot cache path (default: /var/cache/lemu/<arch>.lemu-aot)
+  --snapshot <path>         Capture mapped-ram VM snapshot (.vmstate) once guest emits LEMU_READY
   --cpus <N>                vCPU count for MTTCG (default: host nproc)
   --mem <size>              Guest RAM size (default: 1024M)
-  --append <cmdline>        Extra kernel cmdline (e.g. "init=/sbin/warmup-and-poweroff")
+  --append <cmdline>        Extra kernel cmdline (e.g. "init=/sbin/lemu-init")
   --bench                   Run a second pass in load mode to compare cold vs AOT warm time
 EOF
   exit 1
@@ -38,6 +38,7 @@ while [[ $# -gt 0 ]]; do
     --initrd)   INITRD="$2"; shift 2 ;;
     --rootfs)   ROOTFS="$2"; shift 2 ;;
     --aot-file) AOT_FILE="$2"; shift 2 ;;
+    --snapshot) SNAPSHOT="$2"; shift 2 ;;
     --cpus)     CPUS="$2"; shift 2 ;;
     --mem)      MEM="$2"; shift 2 ;;
     --append)   APPEND_EXTRA="$2"; shift 2 ;;
@@ -49,6 +50,24 @@ done
 [[ -n "$GUEST_ARCH" && -n "$KERNEL" ]] || usage
 AOT_FILE="${AOT_FILE:-${LEMU_AOT_DIR:-/var/cache/lemu}/${GUEST_ARCH}.lemu-aot}"
 mkdir -p "$(dirname "$AOT_FILE")"
+
+# If --snapshot is requested, delegate to lemu-ctl (QMP stop + lemu-aot-flush + mapped-ram migrate)
+if [[ -n "$SNAPSHOT" ]]; then
+  CTL_BIN="$(command -v lemu-ctl || echo "$(dirname "$0")/lemu-ctl.py")"
+  CTL_ARGS=(
+    capture
+    --arch "$GUEST_ARCH"
+    --kernel "$KERNEL"
+    --aot-file "$AOT_FILE"
+    --snapshot "$SNAPSHOT"
+    --cpus "$CPUS"
+    --mem "$MEM"
+    --append "$APPEND_EXTRA"
+  )
+  [[ -n "$INITRD" ]] && CTL_ARGS+=(--initrd "$INITRD")
+  [[ -n "$ROOTFS" ]] && CTL_ARGS+=(--rootfs "$ROOTFS")
+  exec "$CTL_BIN" "${CTL_ARGS[@]}"
+fi
 
 build_qemu_cmd() {
   local -n out_arr=$1

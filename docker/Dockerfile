@@ -59,7 +59,7 @@ RUN mkdir -p build && cd build && \
     && ninja -j"$(nproc)" \
     && ninja install
 
-# Runtime stage: minimal footprint
+# Runtime stage: minimal footprint with QMP snapshot controller + ext4 builder
 FROM debian:bookworm-slim AS runtime
 
 ENV DEBIAN_FRONTEND=noninteractive
@@ -70,14 +70,19 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libslirp0 \
     libfdt1 \
     zlib1g \
+    python3 \
+    e2fsprogs \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /var/cache/lemu /images
 
 COPY --from=builder /opt/lemu /opt/lemu
 COPY docker/lemu-precompile.sh /usr/local/bin/lemu-precompile
 COPY docker/lemu-run.sh /usr/local/bin/lemu-run
+COPY docker/lemu-ctl.py /usr/local/bin/lemu-ctl
+COPY docker/lemu-oci2vm.sh /usr/local/bin/lemu-oci2vm
 
-RUN chmod +x /usr/local/bin/lemu-precompile /usr/local/bin/lemu-run
+RUN chmod +x /usr/local/bin/lemu-precompile /usr/local/bin/lemu-run \
+             /usr/local/bin/lemu-ctl /usr/local/bin/lemu-oci2vm
 
 ENV PATH="/opt/lemu/bin:${PATH}"
 ENV LEMU_AOT_DIR="/var/cache/lemu"

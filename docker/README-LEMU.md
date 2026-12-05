@@ -1,32 +1,31 @@
-# LEMU — Cross-Architecture AOT-Accelerated `qemu-system`
+# LEMU — Cross-Architecture AOT + Snapshot `qemu-system`
 
-基于 QEMU 11.1.92 改造的跨架构高性能全系统模拟器，支持 **x86_64 ↔ AArch64** 双向运行，结合 **持久化 AOT TB 缓存（`.lemu-aot`）** 与 **Docker 化构建/预热流水线**。
+基于 QEMU 11.1.92 改造的跨架构高性能全系统引擎，支持 **x86_64 ↔ AArch64** 双向运行，结合 **持久化 AOT TB 缓存（`.lemu-aot`）**、**`mapped-ram` CoW 内存快照秒级恢复（`.vmstate`）** 以及 **Docker 镜像一键转 MicroVM**。
 
-## 核心改动清单
+## 端到端完整工作流（3 步跑通）
 
-- `include/exec/lemu-aot.h` / `accel/tcg/lemu-aot.c`：
-  - 基于 `CF_PCREL` 与 128-bit Guest 指令内容哈希的两级 O(1) AOT 查找表（抗 KASLR、防 SMC 自修改代码）。
-  - 基于二进制代码锚点偏移的免符号表 Helper 解析，配合 `x86_64`（`REL32`/`ABS64`）与 `AArch64`（`B/BL imm26` + 4 指令 `MOVZ/MOVK imm64`）双后端重定位修补器。
-  - 无锁只读 `mmap` 查询（完美适配 MTTCG 多线程），以及原子写盘（`tmp + rename`）。
-- `accel/tcg/translate-all.c` & `accel/tcg/tcg-all.c`：在 `tb_gen_code()` 前置 AOT 命中快路径，命中直接跳过解码、IR 优化、寄存器分配与后端代码生成。
-- `tcg/x86_64/tcg-target.c.inc` & `tcg/aarch64/tcg-target.c.inc`：在 `tcg_out_branch` / `tcg_out_call_int` / `tcg_out_exit_tb` 录制极轻量重定位元数据。
-- `docker/`：多架构 Docker 构建、离线预编译与容器运行入口。
-
-## 快速上手
-
-### 1. 构建多架构 Docker 镜像（同时支持 x86_64 与 ARM64 宿主机）
+### 1. 构建多架构 LEMU 镜像（同时支持 x86_64 和 ARM64 宿主机）
 
 ```bash
-# 本机单架构构建
 docker build -f docker/Dockerfile -t lemu:latest .
-
-# 或用 buildx 同时打 amd64 + arm64 双架构镜像
+# 或多架构构建：
 docker buildx build --platform linux/amd64,linux/arm64 -f docker/Dockerfile -t lemu:latest .
 ```
 
-### 2. 离线预编译内核与系统镜像（生成 `.lemu-aot` 缓存层）
+### 2. 把任意跨架构 Docker 镜像一键转成 MicroVM rootfs
 
-以 **ARM64 宿主机跑 x86_64 Linux** 为例（反过来只需改 `--arch aarch64`）：
+例如把 `python:3.12-slim`（`x86_64`）转成 ext4，并指定启动预热命令以采集 Python 解释器热点 TB：
+
+```bash
+./docker/lemu-oci2vm.sh \
+  --image python:3.12-slim \
+  --arch x86_64 \
+  --out ./images/py312-x86_64.ext4 \
+  --size-mb 512 \
+  --warmup-cmd "python3 -c 'import json, re, hashlib; print(hashlib.sha256(b\"lemu\").hexdigest())'"
+```
+
+### 3. 离线预编译 + 捕获 CoW 内存快照（自动执行 QMP `lemu-aot-flush` + `migrate`）
 
 ```bash
 docker run --rm \
@@ -36,30 +35,26 @@ docker run --rm \
   lemu:latest \
   --arch x86_64 \
   --kernel /images/bzImage \
-  --initrd /images/initramfs.cpio.gz \
-  --append "rdinit=/init-warmup-and-poweroff" \
-  --bench
+  --rootfs /images/py312-x86_64.ext4 \
+  --append "init=/sbin/lemu-init" \
+  --aot-file /var/cache/lemu/x86_64.lemu-aot \
+  --snapshot /var/cache/lemu/x86_64.vmstate
 ```
 
-运行完成后会在 `aot-cache/x86_64.lemu-aot` 生成预编译缓存，并直接输出冷启动录制与 AOT 热启动耗时及命中率统计。
-
-### 3. 直接作为带预编译层的容器运行
+### 4. 秒级冷启动（跳过内核引导 + 只读命中 AOT 预编译缓存）
 
 ```bash
 docker run --rm -it \
   -v $(pwd)/images:/images \
   -v $(pwd)/aot-cache:/var/cache/lemu:ro \
   -e LEMU_GUEST_ARCH=x86_64 \
-  -e LEMU_AOT_MODE=load \
-  lemu:latest \
-  -kernel /images/bzImage -initrd /images/initramfs.cpio.gz -append "console=ttyS0"
+  -e LEMU_KERNEL=/images/bzImage \
+  -e LEMU_ROOTFS=/images/py312-x86_64.ext4 \
+  -e LEMU_APPEND="init=/sbin/lemu-init" \
+  lemu:latest
 ```
 
-## 环境变量控制
+## 新增 QMP / HMP 命令
 
-| 变量 | 说明 | 默认值 |
-| --- | --- | --- |
-| `LEMU_AOT_FILE` | `.lemu-aot` 缓存文件路径 | 空（关闭 AOT） |
-| `LEMU_AOT_MODE` | `load`（只读加载）/ `record`（录制）/ `hybrid`（加载并增量合并） | `load` |
-| `LEMU_AOT_STATS` | 设为 `1` 在退出时输出命中率、录制数与回退统计 | `0` |
-| `LEMU_GUEST_ARCH` | 容器入口默认目标架构（`x86_64` 或 `aarch64`） | 自动选跨架构 |
+- QMP `query-lemu-aot` / HMP `info lemu-aot`：实时查看 AOT 模式、缓存路径、命中率、录制数与回退数。
+- QMP `lemu-aot-flush`：在 VM 运行或暂停时原子落盘当前录制的 `.lemu-aot` 缓存（无需退出进程）。

@@ -21,3 +21,8 @@ GTAGS
 *.swp
 *.patch
 *.gcov
+
+# LEMU Python bytecode
+__pycache__/
+*.pyc
+docker/__pycache__/

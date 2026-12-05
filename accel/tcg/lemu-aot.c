@@ -317,10 +317,10 @@ static bool lemu_load_cache_file(const char *path)
 
     if (hdr->bucket_count == 0 ||
         (hdr->bucket_count & (hdr->bucket_count - 1)) != 0 ||
-        hdr->entries_offset + entries_bytes > sz ||
-        hdr->buckets_offset + buckets_bytes > sz ||
-        hdr->relocs_offset + relocs_bytes > sz ||
-        hdr->blob_offset + hdr->blob_size > sz) {
+        hdr->entries_offset > sz || entries_bytes > sz - hdr->entries_offset ||
+        hdr->buckets_offset > sz || buckets_bytes > sz - hdr->buckets_offset ||
+        hdr->relocs_offset > sz  || relocs_bytes  > sz - hdr->relocs_offset ||
+        hdr->blob_offset > sz    || hdr->blob_size > sz - hdr->blob_offset) {
         fprintf(stderr, "[lemu-aot] corrupted cache bounds in %s\n", path);
         munmap(base, sz);
         return false;
@@ -339,14 +339,18 @@ static bool lemu_load_cache_file(const char *path)
     return true;
 }
 
-static void lemu_rec_ensure_caps(size_t add_entries, size_t add_relocs, size_t add_blob)
+static bool lemu_rec_ensure_caps(size_t add_entries, size_t add_relocs, size_t add_blob)
 {
     if (g_aot.rec_entry_count + add_entries > g_aot.rec_entry_cap) {
         size_t ncap = g_aot.rec_entry_cap ? g_aot.rec_entry_cap * 2 : 4096;
         while (ncap < g_aot.rec_entry_count + add_entries) {
             ncap *= 2;
         }
-        g_aot.rec_entries = realloc(g_aot.rec_entries, ncap * sizeof(LemuAotEntry));
+        LemuAotEntry *p = realloc(g_aot.rec_entries, ncap * sizeof(LemuAotEntry));
+        if (!p) {
+            return false;
+        }
+        g_aot.rec_entries = p;
         g_aot.rec_entry_cap = ncap;
     }
 
@@ -355,7 +359,11 @@ static void lemu_rec_ensure_caps(size_t add_entries, size_t add_relocs, size_t a
         while (ncap < g_aot.rec_reloc_count + add_relocs) {
             ncap *= 2;
         }
-        g_aot.rec_relocs = realloc(g_aot.rec_relocs, ncap * sizeof(LemuAotReloc));
+        LemuAotReloc *p = realloc(g_aot.rec_relocs, ncap * sizeof(LemuAotReloc));
+        if (!p) {
+            return false;
+        }
+        g_aot.rec_relocs = p;
         g_aot.rec_reloc_cap = ncap;
     }
 
@@ -364,9 +372,14 @@ static void lemu_rec_ensure_caps(size_t add_entries, size_t add_relocs, size_t a
         while (ncap < g_aot.rec_blob_size + add_blob) {
             ncap *= 2;
         }
-        g_aot.rec_blob = realloc(g_aot.rec_blob, ncap);
+        uint8_t *p = realloc(g_aot.rec_blob, ncap);
+        if (!p) {
+            return false;
+        }
+        g_aot.rec_blob = p;
         g_aot.rec_blob_cap = ncap;
     }
+    return true;
 }
 
 static bool lemu_rec_seen_insert(uint64_t hash_key)
@@ -429,7 +442,7 @@ static bool lemu_save_cache_file(const char *path)
 
     /* Power-of-2 bucket table with <= 50% load factor */
     uint32_t bucket_count = 1024;
-    while ((size_t)bucket_count < total_entries * 2) {
+    while ((size_t)bucket_count < total_entries * 3) {
         bucket_count <<= 1;
     }
 
@@ -665,6 +678,12 @@ void lemu_aot_shutdown(void)
     if (g_aot.mmap_base && g_aot.mmap_base != MAP_FAILED) {
         munmap(g_aot.mmap_base, g_aot.mmap_size);
         g_aot.mmap_base = NULL;
+        g_aot.mmap_size = 0;
+        g_aot.hdr = NULL;
+        g_aot.entries = NULL;
+        g_aot.buckets = NULL;
+        g_aot.relocs = NULL;
+        g_aot.blob = NULL;
     }
 
     free(g_aot.rec_entries);
@@ -857,7 +876,11 @@ void lemu_aot_record_tb(const TranslationBlock *tb,
     }
 
     size_t blob_chunk = (size_t)code_size + (size_t)search_size;
-    lemu_rec_ensure_caps(1, tls_rec.reloc_count, blob_chunk);
+    if (!lemu_rec_ensure_caps(1, tls_rec.reloc_count, blob_chunk)) {
+        pthread_mutex_unlock(&g_aot.rec_lock);
+        __atomic_fetch_add(&g_aot.stat_skipped, 1, __ATOMIC_RELAXED);
+        return;
+    }
 
     LemuAotEntry *e = &g_aot.rec_entries[g_aot.rec_entry_count++];
     memset(e, 0, sizeof(*e));
@@ -931,12 +954,12 @@ bool lemu_aot_lookup_and_emit(TranslationBlock *tb,
 
     const LemuAotEntry *match = NULL;
 
-    for (uint32_t probe = 0; probe < 16; probe++) {
+    for (uint32_t probe = 0; probe < g_aot.hdr->bucket_count; probe++) {
         const LemuAotBucket *b = &g_aot.buckets[slot];
         if (b->entry_idx == UINT32_MAX) {
             break;
         }
-        if (b->prefix_key == pkey) {
+        if (b->prefix_key == pkey && b->entry_idx < g_aot.hdr->entry_count) {
             const LemuAotEntry *e = &g_aot.entries[b->entry_idx];
             if (e->flags == tb->flags &&
                 e->cflags == tb->cflags &&
@@ -962,7 +985,10 @@ bool lemu_aot_lookup_and_emit(TranslationBlock *tb,
 
     size_t total_copy = (size_t)match->code_size + (size_t)match->search_size;
     if (total_copy > max_buf_size ||
-        (uint64_t)match->code_offset + total_copy > g_aot.hdr->blob_size) {
+        (uint64_t)match->code_offset > g_aot.hdr->blob_size ||
+        total_copy > g_aot.hdr->blob_size - (uint64_t)match->code_offset ||
+        (uint64_t)match->reloc_index > g_aot.hdr->reloc_count ||
+        (uint64_t)match->reloc_count > g_aot.hdr->reloc_count - (uint64_t)match->reloc_index) {
         __atomic_fetch_add(&g_aot.stat_misses, 1, __ATOMIC_RELAXED);
         return false;
     }

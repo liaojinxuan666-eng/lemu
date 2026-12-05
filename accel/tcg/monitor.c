@@ -49,6 +49,7 @@ HumanReadableText *qmp_query_lemu_aot(Error **errp)
     const char *m = (st.mode <= LEMU_AOT_MODE_HYBRID) ? mode_names[st.mode] : "unknown";
 
     g_string_append_printf(buf,
+        "lemu_version: " LEMU_VERSION "\n"
         "mode: %s\n"
         "cache: %s\n"
         "loaded_tbs: %u\n"

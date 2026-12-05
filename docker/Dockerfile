@@ -32,7 +32,12 @@ RUN gcc -O2 -Wall -Wextra -Werror -DLEMU_AOT_STANDALONE_TEST -DTARGET_AARCH64 \
     -Iinclude accel/tcg/lemu-aot.c tests/unit/test-lemu-aot.c \
     -lpthread -ldl -o /tmp/test-lemu-aot \
     && /tmp/test-lemu-aot \
-    && rm -f /tmp/test-lemu-aot
+    && rm -f /tmp/test-lemu-aot \
+    && gcc -O2 -Wall -Wextra -Werror -DLEMU_AOT_STANDALONE_TEST -DTARGET_AARCH64 \
+       -Iinclude accel/tcg/lemu-aot.c accel/tcg/lemu-native.c tests/unit/test-lemu-stress.c \
+       -lpthread -ldl -o /tmp/test-lemu-stress \
+    && /tmp/test-lemu-stress \
+    && rm -f /tmp/test-lemu-stress
 
 # Build lean, LTO-optimized cross-arch qemu-system binaries (x86_64 + aarch64)
 RUN mkdir -p build && cd build && \

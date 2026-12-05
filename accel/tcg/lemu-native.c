@@ -229,7 +229,7 @@ LemuNativeFn lemu_native_lookup(uint64_t guest_hash_lo,
 
     uint32_t mask = g_native.table_cap - 1;
     uint32_t slot = (uint32_t)(guest_hash_lo & mask);
-    for (uint32_t probe = 0; probe < 16; probe++) {
+    for (uint32_t probe = 0; probe < g_native.table_cap; probe++) {
         const LemuNativeSlot *s = &g_native.table[slot];
         if (!s->fn) {
             return NULL;
@@ -268,6 +268,7 @@ void lemu_native_get_stats(LemuNativeStats *out)
 static void *lemu_softmmu_ram_ptr(void *env_ptr, uint64_t addr,
                                   uint32_t size, bool is_write)
 {
+#ifndef CONFIG_USER_ONLY
     if (size == 0 || ((addr & 0xfffULL) + (uint64_t)size) > 4096ULL) {
         return NULL;
     }
@@ -276,6 +277,10 @@ static void *lemu_softmmu_ram_ptr(void *env_ptr, uint64_t addr,
     return tlb_vaddr_to_host(env, (vaddr)addr,
                              is_write ? MMU_DATA_STORE : MMU_DATA_LOAD,
                              mmu_idx);
+#else
+    (void)env_ptr; (void)addr; (void)size; (void)is_write;
+    return NULL;
+#endif
 }
 
 bool lemu_native_dispatch(CPUState *cpu, TranslationBlock *tb)
